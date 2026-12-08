@@ -1,16 +1,17 @@
-import {
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
+import { Dropdown } from "./Dropdown";
 import { ModelIcon } from "./ModelIcon";
 import { ModelPickerModal } from "./ModelPickerModal";
 import { getTopUsedModelIds, recordModelUse } from "./modelUsage";
-import { ALL_MODELS, getModel, type ModelDef, type ModelId } from "./models";
+import {
+  getVisibleModels,
+  resolveVisibleModelId,
+  visibleModelCount,
+} from "./modelVisibility";
+import { getModel, type ModelDef, type ModelId } from "./models";
+import { useModelVisibility } from "./useModelVisibility";
 
 type Props = {
   modelId: ModelId;
@@ -20,55 +21,39 @@ type Props = {
 function filterModels(query: string): ModelDef[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
-  return ALL_MODELS.filter(
+  return getVisibleModels().filter(
     (m) =>
       m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
   );
 }
 
 export function ModelSelect({ modelId, onModelChange }: Props) {
+  const visible = useModelVisibility();
   const [open, setOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [topIds, setTopIds] = useState<ModelId[]>(() => getTopUsedModelIds(3));
-  const rootRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const selected = getModel(modelId);
+
+  useEffect(() => {
+    const next = resolveVisibleModelId(modelId);
+    if (next !== modelId) onModelChange(next);
+  }, [modelId, onModelChange, visible]);
 
   const searching = query.trim().length > 0;
   const visibleModels = useMemo(() => {
     if (searching) return filterModels(query);
-    return topIds.map((id) => getModel(id));
-  }, [searching, query, topIds]);
-
-  useEffect(() => {
-    if (!open) return;
-    setTopIds(getTopUsedModelIds(3));
-    const t = window.setTimeout(() => searchRef.current?.focus(), 0);
-    const onPointer = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !modalOpen) setOpen(false);
-    };
-    window.addEventListener("mousedown", onPointer);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.clearTimeout(t);
-      window.removeEventListener("mousedown", onPointer);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open, modalOpen]);
-
-  useEffect(() => {
-    if (!open) setQuery("");
-  }, [open]);
+    const visible = new Set(getVisibleModels().map((m) => m.id));
+    return topIds.filter((id) => visible.has(id)).map((id) => getModel(id));
+  }, [searching, query, topIds, visible]);
 
   const pick = (id: ModelId, opts?: { closeModal?: boolean }) => {
     recordModelUse(id);
     setTopIds(getTopUsedModelIds(3));
     onModelChange(id);
     setOpen(false);
+    setQuery("");
     if (opts?.closeModal) setModalOpen(false);
   };
 
@@ -78,38 +63,45 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
   };
 
   return (
-    <div
-      className={`model-select${open ? " model-select--open" : ""}`}
-      ref={rootRef}
-    >
-      <button
-        type="button"
-        className="model-select-trigger"
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-label="Model"
-        onClick={() => setOpen((o) => !o)}
-      >
-        <ModelIcon provider={selected.provider} />
-        <span className="model-select-label">{selected.label}</span>
-        <span className="model-select-points">{selected.points} pts</span>
-        <span
-          className={`model-select-chevron${open ? " model-select-chevron--open" : ""}`}
-          aria-hidden
-        >
-          <HugeiconsIcon icon={ArrowDown01Icon} size={13} strokeWidth={2} />
-        </span>
-      </button>
-
-      <div
-        className="model-select-menu"
-        aria-hidden={!open}
-        onMouseDown={(e) => e.stopPropagation()}
+    <>
+      <Dropdown
+        className="model-select"
+        menuClassName="model-select-menu"
+        placement="top"
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          if (!next) setQuery("");
+          if (next) setTopIds(getTopUsedModelIds(3));
+        }}
+        initialFocusRef={searchRef}
+        onEscape={() => !modalOpen}
+        trigger={({ open: isOpen, toggle, menuId }) => (
+          <button
+            type="button"
+            className="model-select-trigger"
+            aria-haspopup="listbox"
+            aria-expanded={isOpen}
+            aria-controls={menuId}
+            aria-label="Model"
+            onClick={toggle}
+          >
+            <ModelIcon provider={selected.provider} />
+            <span className="model-select-label">{selected.label}</span>
+            <span className="model-select-points">{selected.points} pts</span>
+            <span
+              className={`model-select-chevron${isOpen ? " model-select-chevron--open" : ""}`}
+              aria-hidden
+            >
+              <HugeiconsIcon icon={ArrowDown01Icon} size={13} strokeWidth={2} />
+            </span>
+          </button>
+        )}
       >
         <input
           ref={searchRef}
           type="search"
-          className="model-select-search"
+          className="dropdown-search model-select-search"
           placeholder="Search models…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -117,7 +109,7 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
         />
 
         {!searching ? (
-          <p className="model-select-section-label">Most used</p>
+          <p className="dropdown-section-label">Most used</p>
         ) : null}
 
         <ul
@@ -161,13 +153,13 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
         {!searching ? (
           <button
             type="button"
-            className="model-select-all-models"
+            className="dropdown-footer-action model-select-all-models"
             onClick={openAllModels}
           >
-            All models ({ALL_MODELS.length})
+            All models ({visibleModelCount()})
           </button>
         ) : null}
-      </div>
+      </Dropdown>
 
       <ModelPickerModal
         open={modalOpen}
@@ -175,7 +167,7 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
         onClose={() => setModalOpen(false)}
         onSelect={(id) => pick(id, { closeModal: true })}
       />
-    </div>
+    </>
   );
 }
 

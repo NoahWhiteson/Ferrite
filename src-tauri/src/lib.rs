@@ -1,14 +1,48 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-#[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
+mod claude_code;
+mod workspace_tools;
+mod terminals;
+mod projects;
+mod codex_auth;
+mod codex_usage;
+mod openai_device;
+mod openai_oauth;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            claude_code::detect_claude_code,
+            claude_code::import_claude_code_oauth,
+            openai_oauth::listen_openai_oauth_callback,
+            codex_usage::fetch_codex_usage,
+            codex_usage::detect_codex_cli_auth,
+            codex_auth::import_codex_cli_auth,
+            openai_device::openai_device_auth_begin,
+            openai_device::openai_device_auth_finish,
+            workspace_tools::workspace_read_file,
+            workspace_tools::workspace_write_file,
+            workspace_tools::workspace_delete_file,
+            workspace_tools::workspace_list_directory,
+            workspace_tools::workspace_search_files,
+            workspace_tools::workspace_run_command,
+            workspace_tools::workspace_root_path,
+            workspace_tools::set_workspace_root,
+            projects::default_project_path,
+            projects::default_workspace_path,
+            projects::ensure_default_workspace,
+            projects::ensure_project_directory,
+            terminals::terminal_spawn,
+            terminals::terminal_list,
+            terminals::terminal_write,
+            terminals::terminal_resize,
+            terminals::terminal_kill,
+            terminals::terminal_read_tail,
+            terminals::terminal_exec,
+            projects::open_workspace_folder,
+            projects::normalize_path_key,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

@@ -108,7 +108,13 @@ export const MODEL_GROUPS: {
 
 export const ALL_MODELS = MODEL_GROUPS.flatMap((g) => g.models);
 
-const DEFAULT_MODEL_ID: ModelId = "gpt-6.2-sol";
+export const DEFAULT_MODEL_ID: ModelId = "gpt-6.2-sol";
+
+const MODEL_IDS = new Set<ModelId>(ALL_MODELS.map((m) => m.id));
+
+export function isModelId(value: string): value is ModelId {
+  return MODEL_IDS.has(value as ModelId);
+}
 
 export function getModel(id: ModelId): ModelDef {
   const found = ALL_MODELS.find((m) => m.id === id);
