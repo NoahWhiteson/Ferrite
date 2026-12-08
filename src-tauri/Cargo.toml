@@ -30,6 +30,7 @@ urlencoding = "2"
 base64 = "0.22"
 portable-pty = "0.9"
 uuid = { version = "1", features = ["v4"] }
+pdf-extract = "0.7"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

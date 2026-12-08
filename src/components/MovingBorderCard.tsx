@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 
 type Props = {
   active?: boolean;
+  destructive?: boolean;
   className?: string;
   innerClassName?: string;
   children: ReactNode;
@@ -11,6 +12,7 @@ type Props = {
 
 export function MovingBorderCard({
   active = false,
+  destructive = false,
   className,
   innerClassName,
   children,
@@ -20,6 +22,7 @@ export function MovingBorderCard({
       className={cn(
         "moving-border-card",
         active && "moving-border-card--active",
+        destructive && "moving-border-card--destructive",
         className,
       )}
     >

@@ -6,6 +6,7 @@ import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
 import { FollowUpOfferTab } from "./FollowUpOfferTab";
 import { splitTrailingFollowUpOffer } from "./followUpOffer";
+import { MarkdownExternalLink } from "./MarkdownExternalLink";
 
 type Props = {
   content: string;
@@ -17,9 +18,7 @@ type Props = {
 
 const markdownComponents: Components = {
   a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer">
-      {children}
-    </a>
+    <MarkdownExternalLink href={href}>{children}</MarkdownExternalLink>
   ),
   code: ({ className, children, ...rest }) => {
     const block = /language-(\w+)/.test(className ?? "");

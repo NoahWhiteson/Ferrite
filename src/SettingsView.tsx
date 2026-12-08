@@ -15,6 +15,7 @@ import { SettingsGeneralPanel } from "./SettingsGeneralPanel";
 import { SettingsAppearancePanel } from "./SettingsAppearancePanel";
 import { SettingsModelsPanel } from "./SettingsModelsPanel";
 import { SettingsPlaceholderPanel } from "./SettingsPlaceholderPanel";
+import { SettingsSecurityPanel } from "./SettingsSecurityPanel";
 import { UsagePanel } from "./UsagePanel";
 
 export type SettingsTabId =
@@ -179,10 +180,7 @@ export function SettingsView({ tab, onTabChange, onClose }: Props) {
               description="Retention, telemetry, and export will live here."
             />
           ) : tab === "security" ? (
-            <SettingsPlaceholderPanel
-              title="Security"
-              description="App passcode and session management will live here."
-            />
+            <SettingsSecurityPanel />
           ) : null}
         </div>
       </div>

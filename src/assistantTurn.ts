@@ -1,4 +1,4 @@
-import { ADE_SYSTEM_PROMPT } from "./adeSystemPrompt";
+import { uiMessagesToApi } from "./attachmentApi";
 import { parseMentionTags } from "./mentionParse";
 import { pickSearchQuery } from "./searchQuery";
 import { shouldSearchWeb } from "./searchRouter";
@@ -13,7 +13,13 @@ import {
   DISALLOWED_SEARCH_SHELL_MESSAGE,
   isDisallowedSearchShell,
 } from "./searchShellPolicy";
+import { getChatTitle } from "./chatAgentBridge";
 import { debugLog } from "./debugLog";
+import {
+  chatApprovalDestructive,
+  readToolRiskFlags,
+  terminalExecNeedsApproval,
+} from "./approvalPolicy";
 import {
   isCommandAutoAllowed,
   setCommandAutoAllowed,
@@ -29,6 +35,8 @@ import {
   type AssistantToolPart,
   type Chat,
   type ChatMessage,
+  type ChatCleanupPreviewItem,
+  type CommandApprovalKind,
   type CommandApprovalStatus,
 } from "./chatStore";
 import { streamDeepseekChat } from "./deepseekStream";
@@ -40,8 +48,9 @@ import {
 } from "./modelApi";
 import { parseOfferFollowUpTool } from "./parseOfferFollowUpTool";
 import { openAiToolsForAde } from "./openaiToolSchemas";
-
-const MAX_TOOL_ROUNDS = 12;
+import { getMaxToolRoundsCap } from "./settingsGeneral";
+import { getSkillIdForToolName } from "./skillCatalog";
+import { formatSkillsSystemHint } from "./skillStore";
 
 type SetChats = (fn: (prev: Chat[]) => Chat[]) => void;
 
@@ -54,38 +63,6 @@ type Params = {
   setStreamingTextPartId: (id: string | null) => void;
   signal?: AbortSignal;
 };
-
-function uiMessagesToApi(
-  thread: ChatMessage[],
-  opts?: { systemSuffix?: string; lastUserCleanText?: string },
-): ApiChatMessage[] {
-  let system = ADE_SYSTEM_PROMPT;
-  if (opts?.systemSuffix) {
-    system += opts.systemSuffix;
-  }
-  const api: ApiChatMessage[] = [{ role: "system", content: system }];
-
-  for (let i = 0; i < thread.length; i += 1) {
-    const msg = thread[i]!;
-    if (msg.role === "user") {
-      const isLastUser = !thread.slice(i + 1).some((m) => m.role === "user");
-      const content =
-        isLastUser && opts?.lastUserCleanText
-          ? opts.lastUserCleanText
-          : msg.content;
-      api.push({ role: "user", content });
-      continue;
-    }
-    const text = msg.parts
-      .filter((p) => p.type === "text")
-      .map((p) => p.content)
-      .join("\n\n")
-      .trim();
-    if (text) api.push({ role: "assistant", content: text });
-  }
-
-  return api;
-}
 
 function addToolPart(
   setChats: SetChats,
@@ -122,7 +99,7 @@ export async function runAssistantTurn(params: Params) {
     const threadContext = buildThreadContext(thread);
     const searchSeed = mentionMeta.cleanText || rawUserText;
 
-    let systemSuffix = "";
+    let systemSuffix = formatSkillsSystemHint();
 
     if (searchSeed) {
       let gate = { search: false, query: "" };
@@ -195,7 +172,7 @@ export async function runAssistantTurn(params: Params) {
       }
     }
 
-    let apiMessages = uiMessagesToApi(thread, {
+    let apiMessages = await uiMessagesToApi(thread, {
       systemSuffix,
       lastUserCleanText:
         mentionMeta.cleanText && mentionMeta.cleanText !== rawUserText
@@ -245,7 +222,8 @@ export async function runAssistantTurn(params: Params) {
       );
     };
 
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+    const toolRoundCap = getMaxToolRoundsCap();
+    for (let round = 0; toolRoundCap === null || round < toolRoundCap; round += 1) {
       if (params.signal?.aborted) return;
 
       let roundText = "";
@@ -351,14 +329,42 @@ export async function runAssistantTurn(params: Params) {
           reason?: string;
           url?: string;
           query?: string;
+          chat_id?: string;
+          chat_ids?: string[];
         } = {};
         try {
           parsed = JSON.parse(call.function.arguments) as typeof parsed;
-          if (
+          if (call.function.name === "list_skills") {
+            path = "installed";
+          } else if (getSkillIdForToolName(call.function.name)) {
+            path = call.function.name;
+          } else if (
             call.function.name === "web_fetch" &&
             typeof parsed.url === "string"
           ) {
             path = parsed.url.trim();
+          } else if (call.function.name === "list_chats") {
+            path = "sidebar";
+          } else if (
+            call.function.name === "read_chat" &&
+            typeof parsed.chat_id === "string"
+          ) {
+            path = parsed.chat_id.trim();
+          } else if (
+            call.function.name === "rename_chat" &&
+            typeof parsed.title === "string"
+          ) {
+            path = parsed.title.trim();
+          } else if (
+            call.function.name === "delete_chat" &&
+            typeof parsed.chat_id === "string"
+          ) {
+            path = parsed.chat_id.trim();
+          } else if (call.function.name === "cleanup_chats") {
+            const n = Array.isArray(parsed.chat_ids)
+              ? parsed.chat_ids.filter((id) => typeof id === "string").length
+              : 0;
+            path = `${n} chats`;
           } else if (
             call.function.name === "grep" &&
             typeof parsed.pattern === "string"
@@ -426,12 +432,77 @@ export async function runAssistantTurn(params: Params) {
           };
         }
 
-        const needsApproval =
+        const chatIdArg =
+          typeof parsed.chat_id === "string" ? parsed.chat_id.trim() : "";
+        const cleanupChatIds = Array.isArray(parsed.chat_ids)
+          ? [
+              ...new Set(
+                parsed.chat_ids
+                  .filter((id): id is string => typeof id === "string")
+                  .map((id) => id.trim())
+                  .filter(Boolean),
+              ),
+            ]
+          : [];
+
+        let approvalCommand = command;
+        let chatCleanupPreview: ChatCleanupPreviewItem[] | undefined;
+        let approvalKind: CommandApprovalKind = "terminal";
+        const toolRisk = readToolRiskFlags(parsed);
+        let approvalDestructive = toolRisk.destructive;
+
+        if (call.function.name === "rename_chat" && chatIdArg) {
+          const nextTitle =
+            typeof parsed.title === "string" ? parsed.title.trim() : "";
+          const prevTitle = getChatTitle(chatIdArg);
+          approvalCommand = `Rename chat: "${prevTitle ?? chatIdArg}" → "${nextTitle}"`;
+          approvalKind = "chat";
+          approvalDestructive = chatApprovalDestructive("rename_chat", parsed);
+        } else if (call.function.name === "delete_chat" && chatIdArg) {
+          const prevTitle = getChatTitle(chatIdArg);
+          approvalCommand = "Remove 1 chat";
+          chatCleanupPreview = [
+            { chatId: chatIdArg, title: prevTitle ?? chatIdArg },
+          ];
+          approvalKind = "chat";
+          approvalDestructive = chatApprovalDestructive("delete_chat", parsed);
+        } else if (
+          call.function.name === "cleanup_chats" &&
+          cleanupChatIds.length
+        ) {
+          const n = cleanupChatIds.length;
+          approvalCommand = `Remove ${n} chat${n === 1 ? "" : "s"}`;
+          chatCleanupPreview = cleanupChatIds.map((id) => ({
+            chatId: id,
+            title: getChatTitle(id) ?? id,
+          }));
+          approvalKind = "chat";
+          approvalDestructive = chatApprovalDestructive("cleanup_chats", parsed);
+        }
+
+        const needsTerminalApproval =
           call.function.name === "terminal_exec" &&
           !useInteractive &&
           !!command &&
           !result &&
-          !isCommandAutoAllowed();
+          terminalExecNeedsApproval(toolRisk, isCommandAutoAllowed());
+
+        const needsChatApproval =
+          ((call.function.name === "rename_chat" && !!chatIdArg) ||
+            (call.function.name === "delete_chat" && !!chatIdArg) ||
+            (call.function.name === "cleanup_chats" &&
+              cleanupChatIds.length > 0)) &&
+          !result;
+
+        const needsApproval = needsTerminalApproval || needsChatApproval;
+        const approvalReason =
+          needsChatApproval && reason
+            ? reason
+            : needsTerminalApproval
+              ? reason
+              : needsChatApproval
+                ? reason || "Chat change requested by assistant"
+                : reason;
 
         const wentThroughApproval = needsApproval;
 
@@ -446,9 +517,12 @@ export async function runAssistantTurn(params: Params) {
                     messages: appendAssistantPart(c.messages, assistantId, {
                       type: "command_approval",
                       id: approvalId,
-                      command,
-                      reason,
+                      command: approvalCommand,
+                      reason: approvalReason,
                       status: "pending",
+                      chatCleanup: chatCleanupPreview,
+                      approvalKind,
+                      destructive: approvalDestructive,
                     }),
                   }
                 : c,
@@ -479,11 +553,15 @@ export async function runAssistantTurn(params: Params) {
             ),
           );
 
-          if (decision === "allow_always") setCommandAutoAllowed();
+          if (decision === "allow_always" && needsTerminalApproval) {
+            setCommandAutoAllowed();
+          }
           if (decision === "decline") {
             result = {
               ok: false,
-              error: "User declined running this command.",
+              error: needsChatApproval
+                ? "User declined this chat change."
+                : "User declined running this command.",
             };
           }
         }
@@ -509,6 +587,16 @@ export async function runAssistantTurn(params: Params) {
           ? result.summary
           : `Error: ${result.error}`;
 
+        const lineStats =
+          result.ok &&
+          (kind === "edit" || kind === "create") &&
+          (result.linesAdded !== undefined || result.linesRemoved !== undefined)
+            ? {
+                linesAdded: result.linesAdded,
+                linesRemoved: result.linesRemoved,
+              }
+            : undefined;
+
         setChats((prev) =>
           prev.map((c) =>
             c.id === chatId
@@ -518,10 +606,11 @@ export async function runAssistantTurn(params: Params) {
                     c.messages,
                     assistantId,
                     toolUiId,
+                    lineStats,
                   ),
                 }
               : c,
-          ),
+            ),
         );
 
         apiMessages = [
@@ -541,7 +630,9 @@ export async function runAssistantTurn(params: Params) {
       setChats,
       chatId,
       assistantId,
-      "Stopped after too many tool rounds.",
+      toolRoundCap === null
+        ? "Stopped after too many tool rounds."
+        : `Stopped after ${toolRoundCap} tool rounds — raise the cap in Settings → General or ask to continue.`,
     );
   } catch (err) {
     setStreamingTextPartId(null);

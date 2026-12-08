@@ -1,4 +1,6 @@
 import { BASIC_AGENT_TOOLS } from "./agentToolActions";
+import { SKILL_CATALOG } from "./skillCatalog";
+import { loadInstalledSkills } from "./skillStore";
 
 export type OpenAiTool = {
   type: "function";
@@ -136,6 +138,16 @@ const PARAMS: Record<string, Record<string, unknown>> = {
         description:
           "Short plain-language explanation shown to the user on the approval card",
       },
+      destructive: {
+        type: "boolean",
+        description:
+          "True if this command could cause irreversible harm (data loss, deleting remote resources, secrets exfil, rm -rf, force git push, dropping DBs, etc.). False for routine dev setup (npm/pnpm install, create-vite, build, test, read-only git status).",
+      },
+      requires_approval: {
+        type: "boolean",
+        description:
+          "True if the user should confirm before run (ambiguous, privileged, or outside the obvious request). False for clearly safe steps that directly serve the user's ask (install deps for a new project they requested). Ignored when destructive is true — those always need approval.",
+      },
       terminal_id: {
         type: "string",
         description:
@@ -146,7 +158,7 @@ const PARAMS: Record<string, Record<string, unknown>> = {
         description: "Reserved for long-running commands",
       },
     },
-    required: ["command", "reason"],
+    required: ["command", "reason", "destructive", "requires_approval"],
     additionalProperties: false,
   },
   web_fetch: {
@@ -164,6 +176,84 @@ const PARAMS: Record<string, Record<string, unknown>> = {
     required: ["url"],
     additionalProperties: false,
   },
+  list_chats: {
+    type: "object",
+    properties: {
+      include_archived: {
+        type: "boolean",
+        description: "Include archived chats (default false)",
+      },
+    },
+    additionalProperties: false,
+  },
+  read_chat: {
+    type: "object",
+    properties: {
+      chat_id: { type: "string", description: "Chat id from list_chats" },
+      max_messages: {
+        type: "number",
+        description: "Optional max messages from the end (default 40)",
+      },
+    },
+    required: ["chat_id"],
+    additionalProperties: false,
+  },
+  rename_chat: {
+    type: "object",
+    properties: {
+      chat_id: { type: "string" },
+      title: { type: "string", description: "New chat title" },
+      reason: {
+        type: "string",
+        description: "Short explanation shown on the user approval card",
+      },
+      destructive: {
+        type: "boolean",
+        description:
+          "False for renames (reversible). True only if the title change is sensitive or misleading.",
+      },
+    },
+    required: ["chat_id", "title", "reason", "destructive"],
+    additionalProperties: false,
+  },
+  delete_chat: {
+    type: "object",
+    properties: {
+      chat_id: { type: "string" },
+      reason: {
+        type: "string",
+        description: "Short explanation shown on the user approval card",
+      },
+      destructive: {
+        type: "boolean",
+        description:
+          "True — deleting a chat is permanent and cannot be undone.",
+      },
+    },
+    required: ["chat_id", "reason", "destructive"],
+    additionalProperties: false,
+  },
+  cleanup_chats: {
+    type: "object",
+    properties: {
+      chat_ids: {
+        type: "array",
+        items: { type: "string" },
+        description: "Chat ids to delete (from list_chats)",
+      },
+      reason: {
+        type: "string",
+        description: "Why these chats should be removed (shown on approval card)",
+      },
+      destructive: {
+        type: "boolean",
+        description:
+          "True — bulk chat deletion is permanent and cannot be undone.",
+      },
+    },
+    required: ["chat_ids", "reason", "destructive"],
+    additionalProperties: false,
+  },
   close_terminal: {
     type: "object",
     properties: {
@@ -179,7 +269,28 @@ const PARAMS: Record<string, Record<string, unknown>> = {
     },
     additionalProperties: false,
   },
+  list_skills: {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  },
 };
+
+function installedSkillTools(): OpenAiTool[] {
+  const installedIds = new Set(loadInstalledSkills().map((s) => s.id));
+  return SKILL_CATALOG.filter((s) => installedIds.has(s.id)).map((skill) => ({
+    type: "function" as const,
+    function: {
+      name: skill.toolName,
+      description: `Load and follow the installed "${skill.name}" skill from Shop (${skill.uploadedBy}). ${skill.description}`,
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  }));
+}
 
 export function openAiToolsForAde(): OpenAiTool[] {
   const workspace = BASIC_AGENT_TOOLS.map((tool) => ({
@@ -196,6 +307,7 @@ export function openAiToolsForAde(): OpenAiTool[] {
 
   return [
     ...workspace,
+    ...installedSkillTools(),
     {
       type: "function",
       function: {

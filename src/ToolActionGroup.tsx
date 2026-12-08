@@ -40,6 +40,8 @@ export function ToolActionGroup({ parts }: Props) {
         kind={only.kind}
         path={only.path}
         status={only.status}
+        linesAdded={only.linesAdded}
+        linesRemoved={only.linesRemoved}
       />
     );
   }
@@ -83,6 +85,8 @@ export function ToolActionGroup({ parts }: Props) {
                 path={tool.path}
                 status={tool.status}
                 compact
+                linesAdded={tool.linesAdded}
+                linesRemoved={tool.linesRemoved}
               />
             </li>
           ))}
@@ -103,6 +107,8 @@ export function ToolActionGroup({ parts }: Props) {
                 path={tool.path}
                 status={tool.status}
                 compact
+                linesAdded={tool.linesAdded}
+                linesRemoved={tool.linesRemoved}
               />
             </li>
           ))}

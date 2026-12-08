@@ -6,9 +6,15 @@ import {
   type ProviderId,
 } from "./modelProviders";
 
+export type ApiUserContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } };
+
+export type ApiUserContent = string | ApiUserContentPart[];
+
 export type ApiChatMessage =
   | { role: "system"; content: string }
-  | { role: "user"; content: string }
+  | { role: "user"; content: ApiUserContent }
   | { role: "assistant"; content?: string | null; tool_calls?: ApiToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
 

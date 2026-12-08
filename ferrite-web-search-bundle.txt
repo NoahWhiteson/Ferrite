@@ -1,0 +1,1935 @@
+Ferrite ADE — Web search code bundle
+Repo: /Users/noahw/Projects/ade
+
+FLOW: @web / DeepSeek gate → runWebSearch → web_search_hits → collect_web_search_hits → systemSuffix
+
+================================================================================
+# Cargo.toml
+# file: src-tauri/Cargo.toml
+================================================================================
+[package]
+name = "ade"
+version = "0.1.0"
+description = "ADE"
+authors = ["noahw"]
+edition = "2021"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "ade_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "blocking", "gzip", "brotli", "deflate"] }
+regex = "1"
+url = "2"
+urlencoding = "2"
+base64 = "0.22"
+portable-pty = "0.9"
+uuid = { version = "1", features = ["v4"] }
+
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
+
+
+================================================================================
+# lib.rs
+# file: src-tauri/src/lib.rs
+================================================================================
+mod claude_code;
+mod omnibox;
+mod web_search;
+mod web_tools;
+mod workspace_tools;
+mod terminals;
+mod projects;
+mod codex_auth;
+mod codex_usage;
+mod openai_device;
+mod openai_oauth;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![
+            claude_code::detect_claude_code,
+            claude_code::import_claude_code_oauth,
+            openai_oauth::listen_openai_oauth_callback,
+            codex_usage::fetch_codex_usage,
+            codex_usage::detect_codex_cli_auth,
+            codex_auth::import_codex_cli_auth,
+            openai_device::openai_device_auth_begin,
+            openai_device::openai_device_auth_finish,
+            workspace_tools::workspace_read_file,
+            workspace_tools::workspace_write_file,
+            workspace_tools::workspace_delete_file,
+            workspace_tools::workspace_list_directory,
+            workspace_tools::workspace_search_files,
+            workspace_tools::workspace_grep,
+            workspace_tools::workspace_rename_file,
+            workspace_tools::workspace_move_file,
+            workspace_tools::workspace_run_command,
+            web_tools::web_fetch,
+            web_tools::web_search,
+            web_tools::web_search_hits,
+            workspace_tools::workspace_root_path,
+            workspace_tools::set_workspace_root,
+            projects::default_project_path,
+            projects::default_workspace_path,
+            projects::ensure_default_workspace,
+            projects::ensure_project_directory,
+            terminals::terminal_spawn,
+            terminals::terminal_list,
+            terminals::terminal_write,
+            terminals::terminal_resize,
+            terminals::terminal_kill,
+            terminals::terminal_read_tail,
+            terminals::terminal_exec,
+            projects::open_workspace_folder,
+            projects::normalize_path_key,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+
+================================================================================
+# web_search.rs
+# file: src-tauri/src/web_search.rs
+================================================================================
+//! Knowah-style web search: POST DuckDuckGo HTML, scrape results.
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use regex::Regex;
+use reqwest::blocking::Client;
+use serde_json::Value;
+use url::Url;
+
+pub const WEB_SEARCH_INSTRUCTIONS: &str = r#"## Web search (active)
+Fresh web results are appended below this prompt. Use them for current events, facts, and anything that needs up-to-date or external verification.
+- Cite with markdown links: [short label](full URL). Prefer site name or article title as the label.
+- Only claim what the snippets support; if results are thin or conflicting, say that plainly and note disagreement.
+- Synthesize across snippets — don't copy one snippet verbatim as the whole answer.
+- Prefer primary sources (docs, official sites, papers) over SEO fluff when snippets disagree.
+- Do not dump a raw source list at the end — the UI already shows sources from your links."#;
+
+const USER_AGENT: &str =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+const DDG_HTML_URL: &str = "https://html.duckduckgo.com/html/";
+const DEFAULT_MAX_HITS: usize = 10;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub title: String,
+    pub url: String,
+    pub domain: String,
+    pub snippet: String,
+}
+
+fn domain_from_url(url: &str) -> String {
+    Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.strip_prefix("www.").unwrap_or(h).to_string())
+        })
+        .unwrap_or_else(|| url.to_string())
+}
+
+fn decode_html_entities(text: &str) -> String {
+    text.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#x27;", "'")
+        .replace("&#39;", "'")
+}
+
+fn strip_tags(html: &str) -> String {
+    static TAG: OnceLock<Regex> = OnceLock::new();
+    let tag = TAG.get_or_init(|| Regex::new(r"<[^>]+>").expect("tag regex"));
+    let collapsed = tag.replace_all(html, " ");
+    static SPACE: OnceLock<Regex> = OnceLock::new();
+    let space = SPACE.get_or_init(|| Regex::new(r"\s+").expect("space regex"));
+    decode_html_entities(space.replace_all(collapsed.trim(), " ").trim())
+}
+
+fn resolve_ddg_href(href: &str) -> String {
+    let absolute = if href.starts_with("http") {
+        href.to_string()
+    } else {
+        format!("https:{href}")
+    };
+    let Ok(parsed) = Url::parse(&absolute) else {
+        return href.to_string();
+    };
+    if let Some(uddg) = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "uddg")
+        .map(|(_, v)| v.into_owned())
+    {
+        return urlencoding::decode(&uddg)
+            .map(|s| s.into_owned())
+            .unwrap_or(absolute);
+    }
+    absolute
+}
+
+/// Same logic as Knowah `parseDdgHtml` — split on `class="result results_links`.
+pub fn parse_ddg_html(html: &str, max: usize) -> Vec<SearchHit> {
+    static TITLE: OnceLock<Regex> = OnceLock::new();
+    static SNIPPET: OnceLock<Regex> = OnceLock::new();
+    let title_re = TITLE.get_or_init(|| {
+        Regex::new(r#"(?is)class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>"#).unwrap()
+    });
+    let snippet_re = SNIPPET.get_or_init(|| {
+        Regex::new(r#"(?is)class="result__snippet"[^>]*>(.*?)</a>"#).unwrap()
+    });
+
+    let mut hits = Vec::new();
+    let lower = html.to_lowercase();
+    let marker = r#"class="result results_links"#;
+    let mut starts: Vec<usize> = lower.match_indices(marker).map(|(i, _)| i).collect();
+    if starts.is_empty() {
+        return hits;
+    }
+    starts.remove(0);
+
+    for &start in &starts {
+        if hits.len() >= max {
+            break;
+        }
+        let block = &html[start..];
+        let Some(caps) = title_re.captures(block) else {
+            continue;
+        };
+        let href = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let title_html = caps.get(2).map(|m| m.as_str()).unwrap_or("");
+        let url = resolve_ddg_href(href);
+        let title = strip_tags(title_html);
+        if !url.starts_with("http") || title.is_empty() {
+            continue;
+        }
+        let snippet = snippet_re
+            .captures(block)
+            .map(|c| strip_tags(c.get(1).map(|m| m.as_str()).unwrap_or("")))
+            .unwrap_or_default();
+        let snippet = if snippet.chars().count() > 600 {
+            snippet.chars().take(600).collect()
+        } else {
+            snippet
+        };
+        hits.push(SearchHit {
+            title,
+            domain: domain_from_url(&url),
+            url,
+            snippet,
+        });
+    }
+    hits
+}
+
+pub fn format_search_context(hits: &[SearchHit]) -> String {
+    if hits.is_empty() {
+        return "## Web search results\nNo results returned for this query. Answer from general knowledge and note that live search found nothing.".to_string();
+    }
+    let body: Vec<String> = hits
+        .iter()
+        .enumerate()
+        .map(|(i, h)| {
+            let snip = h.snippet.trim();
+            let snip = if snip.is_empty() { "(no snippet)" } else { snip };
+            format!(
+                "[{}] **{}**\nURL: {}\n{}",
+                i + 1,
+                h.title,
+                h.url,
+                snip
+            )
+        })
+        .collect();
+    format!("## Web search results\n{}", body.join("\n\n"))
+}
+
+pub fn run_web_search_max(query: &str, max_hits: usize) -> Result<Vec<SearchHit>, String> {
+    let q: String = query.trim().chars().take(400).collect();
+    if q.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let client = Client::builder()
+        .cookie_store(true)
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let _ = client
+        .get("https://duckduckgo.com/")
+        .header("User-Agent", USER_AGENT)
+        .header("Accept", "text/html")
+        .send();
+
+    let body = format!("q={}&b=&kl=us-en", urlencoding::encode(&q));
+    let res = client
+        .post(DDG_HTML_URL)
+        .header("User-Agent", USER_AGENT)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .header("Accept", "text/html")
+        .header("Referer", "https://duckduckgo.com/")
+        .body(body)
+        .send()
+        .map_err(|e| format!("Search request failed: {e}"))?;
+
+    if !res.status().is_success() {
+        return Err(format!("Search failed ({})", res.status()));
+    }
+
+    let html = res
+        .text()
+        .map_err(|e| format!("Search body read failed: {e}"))?;
+    let hits = parse_ddg_html(&html, max_hits);
+    if hits.is_empty() {
+        return Err(format!(
+            "Search returned no parseable results (html {} bytes, may be bot wall or markup change)",
+            html.len()
+        ));
+    }
+    Ok(hits)
+}
+
+fn search_wikipedia_api(query: &str, max: usize) -> Result<Vec<SearchHit>, String> {
+    let client = Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let limit = max.clamp(1, 10).to_string();
+    let resp = client
+        .get("https://en.wikipedia.org/w/api.php")
+        .query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("srsearch", query),
+            ("srlimit", limit.as_str()),
+            ("format", "json"),
+            ("origin", "*"),
+        ])
+        .send()
+        .map_err(|e| format!("wikipedia: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("wikipedia: status {}", resp.status()));
+    }
+    let json: Value = resp.json().map_err(|e| format!("wikipedia json: {e}"))?;
+    let items = json
+        .pointer("/query/search")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "wikipedia: no search array".to_string())?;
+    let mut hits = Vec::new();
+    for item in items {
+        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        if title.is_empty() {
+            continue;
+        }
+        let snippet_raw = item.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
+        let snippet = strip_tags(snippet_raw);
+        let url = format!(
+            "https://en.wikipedia.org/wiki/{}",
+            title.replace(' ', "_")
+        );
+        hits.push(SearchHit {
+            title: title.to_string(),
+            domain: "en.wikipedia.org".to_string(),
+            url,
+            snippet,
+        });
+        if hits.len() >= max {
+            break;
+        }
+    }
+    if hits.is_empty() {
+        return Err("wikipedia: no hits".into());
+    }
+    Ok(hits)
+}
+
+pub fn collect_web_search_hits(query: &str, max_results: usize) -> Result<Vec<SearchHit>, String> {
+    let max = max_results.clamp(1, DEFAULT_MAX_HITS);
+    match run_web_search_max(query, max) {
+        Ok(h) => Ok(h),
+        Err(ddg_err) => search_wikipedia_api(query, max)
+            .map_err(|wiki_err| format!("DuckDuckGo: {ddg_err}; fallback Wikipedia: {wiki_err}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_uddg() {
+        let u = resolve_ddg_href("//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage");
+        assert_eq!(u, "https://example.com/page");
+    }
+}
+
+================================================================================
+# web_tools.rs
+# file: src-tauri/src/web_tools.rs
+================================================================================
+use std::net::{IpAddr, Ipv6Addr};
+use std::time::Duration;
+
+use base64::Engine;
+use reqwest::blocking::Client;
+use reqwest::Url;
+use serde::Deserialize;
+use serde::Serialize;
+use serde_json::Value;
+
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MAX_BODY_BYTES: usize = 512 * 1024;
+const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+const SEARCH_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn http_client(timeout: Duration) -> Result<Client, String> {
+    Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .user_agent(USER_AGENT)
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn browser_get(client: &Client, url: &str) -> Result<String, String> {
+    client
+        .get(url)
+        .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+        .header("Accept-Language", "en-US,en;q=0.9")
+        .send()
+        .map_err(|e| format!("request failed: {e}"))?
+        .text()
+        .map_err(|e| format!("read failed: {e}"))
+}
+
+fn host_is_blocked(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    if h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") {
+        return true;
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return ip_is_blocked(ip);
+    }
+    false
+}
+
+fn ip_is_blocked(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.octets()[0] == 0
+        }
+        IpAddr::V6(v6) => {
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || is_unique_local(v6)
+                || is_ula(v6)
+        }
+    }
+}
+
+fn is_unique_local(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xfe00) == 0xfc00
+}
+
+fn is_ula(ip: Ipv6Addr) -> bool {
+    (ip.segments()[0] & 0xfe00) == 0xfc00 || ip.octets()[0] == 0xfd
+}
+
+pub fn ensure_public_http_url(raw: &str) -> Result<Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("url is required".into());
+    }
+    let parsed = Url::parse(trimmed).map_err(|e| format!("invalid url: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => return Err(format!("unsupported scheme: {other} (use http/https)")),
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| "url must include a host".to_string())?;
+    if host_is_blocked(host) {
+        return Err("blocked host (private/local)".into());
+    }
+    if let Some(port) = parsed.port() {
+        if port < 1024 && port != 80 && port != 443 {
+            return Err("blocked port".into());
+        }
+    }
+    Ok(parsed)
+}
+
+pub(crate) fn html_to_text(html: &str) -> String {
+    let mut s = html.to_string();
+    for tag in ["script", "style", "noscript"] {
+        let re_start = format!("<{tag}");
+        while let Some(start) = s.to_ascii_lowercase().find(&re_start) {
+            if let Some(end) = s[start..].find(&format!("</{tag}>")) {
+                s.replace_range(start..start + end + tag.len() + 3, " ");
+            } else {
+                break;
+            }
+        }
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for ch in s.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => {
+                out.push(ch);
+            }
+            _ => {}
+        }
+    }
+    let collapsed: String = out
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    html_unescape_basic(&collapsed)
+}
+
+pub(crate) fn html_unescape_basic(s: &str) -> String {
+    s.replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
+fn clip_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let clipped: String = text.chars().take(max_chars).collect();
+    format!("{clipped}\n… [truncated]")
+}
+
+fn web_fetch_impl(url: String, max_chars: Option<usize>) -> Result<String, String> {
+    use crate::omnibox::{NavTarget, resolve_navigation_input};
+
+    if let Ok(NavTarget::Search(q)) = resolve_navigation_input(&url) {
+        return web_search_impl(q, Some(8));
+    }
+
+    let parsed = ensure_public_http_url(&url)?;
+    let max_chars = max_chars.unwrap_or(12_000).clamp(500, 24_000);
+
+    let client = http_client(FETCH_TIMEOUT)?;
+    let resp = client
+        .get(parsed.clone())
+        .send()
+        .map_err(|e| format!("request failed: {e}"))?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let bytes = resp
+        .bytes()
+        .map_err(|e| format!("read body failed: {e}"))?;
+    let truncated = bytes.len() > MAX_BODY_BYTES;
+    let slice = if truncated {
+        &bytes[..MAX_BODY_BYTES]
+    } else {
+        &bytes
+    };
+
+    let body = String::from_utf8_lossy(slice);
+    let text = if content_type.contains("html") || body.trim_start().starts_with("<!") {
+        html_to_text(&body)
+    } else {
+        body.into_owned()
+    };
+
+    let mut summary = format!("URL: {}\nStatus: {}\n\n{}", parsed, status, clip_text(&text, max_chars));
+    if truncated {
+        summary.push_str("\n\n[body truncated at 512KB]");
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+pub async fn web_fetch(url: String, max_chars: Option<usize>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || web_fetch_impl(url, max_chars))
+        .await
+        .map_err(|e| format!("web_fetch task failed: {e}"))?
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct SearchHit {
+    pub(crate) title: String,
+    pub(crate) url: String,
+    pub(crate) snippet: String,
+}
+
+pub(crate) fn is_bot_wall(html: &str) -> bool {
+    let lower = html.to_ascii_lowercase();
+    lower.contains("captcha")
+        || lower.contains("bot detection")
+        || lower.contains("challenge-platform")
+        || lower.contains("unusual traffic")
+        || lower.contains("enable javascript")
+        || lower.contains("verifying your browser")
+        || lower.contains("automated queries")
+}
+
+fn query_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for raw in query.split_whitespace() {
+        let t = raw
+            .trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c == '.')
+            .to_ascii_lowercase();
+        if t.len() >= 2 {
+            terms.push(t);
+        }
+    }
+    terms
+}
+
+fn hit_blob(h: &SearchHit) -> String {
+    format!("{} {} {}", h.title, h.url, h.snippet).to_ascii_lowercase()
+}
+
+fn relevance_filter(hits: Vec<SearchHit>, query: &str) -> Option<Vec<SearchHit>> {
+    if hits.is_empty() {
+        return None;
+    }
+    let terms = query_terms(query);
+    if terms.is_empty() {
+        return Some(hits);
+    }
+    let strict: Vec<SearchHit> = hits
+        .iter()
+        .filter(|h| {
+            let blob = hit_blob(h);
+            terms.iter().all(|t| blob.contains(t))
+        })
+        .cloned()
+        .collect();
+    if !strict.is_empty() {
+        return Some(strict);
+    }
+  // Provider-ranked hits; avoid emptying good DDG/Bing rows over strict token matching.
+    Some(hits)
+}
+
+fn decode_bing_redirect_url(href: &str) -> String {
+    let href = html_unescape_basic(href);
+    if let Some(u_pos) = href.find("&u=") {
+        let rest = &href[u_pos + 3..];
+        let end = rest.find('&').unwrap_or(rest.len());
+        if let Some(target) = decode_bing_u_param(&rest[..end]) {
+            return target;
+        }
+    }
+    if let Some(u_pos) = href.find("?u=") {
+        let rest = &href[u_pos + 3..];
+        let end = rest.find('&').unwrap_or(rest.len());
+        if let Some(target) = decode_bing_u_param(&rest[..end]) {
+            return target;
+        }
+    }
+    href
+}
+
+fn decode_bing_u_param(param: &str) -> Option<String> {
+    let param = param.trim();
+    let b64 = if param.starts_with("a1") {
+        &param[2..]
+    } else {
+        param
+    };
+    let padded = match b64.len() % 4 {
+        0 => b64.to_string(),
+        n => format!("{}{}", b64, "=".repeat(4 - n)),
+    };
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(padded.as_bytes())
+        .ok()?;
+    String::from_utf8(decoded).ok()
+}
+
+#[derive(Debug, Deserialize)]
+struct BraveApiResult {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    description: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BraveApiWeb {
+    #[serde(default)]
+    results: Vec<BraveApiResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BraveApiResponse {
+    web: Option<BraveApiWeb>,
+}
+
+fn search_wikipedia(client: &Client, query: &str, max: usize) -> Option<Vec<SearchHit>> {
+    let limit = max.clamp(3, 10).to_string();
+    let resp = client
+        .get("https://en.wikipedia.org/w/api.php")
+        .query(&[
+            ("action", "query"),
+            ("list", "search"),
+            ("srsearch", query),
+            ("srlimit", limit.as_str()),
+            ("format", "json"),
+            ("origin", "*"),
+        ])
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: Value = resp.json().ok()?;
+    let items = json
+        .pointer("/query/search")
+        .and_then(|v| v.as_array())?;
+    let mut hits = Vec::new();
+    for item in items {
+        let title = item.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        if title.is_empty() {
+            continue;
+        }
+        let snippet_raw = item.get("snippet").and_then(|v| v.as_str()).unwrap_or("");
+        let snippet = html_to_text(snippet_raw);
+        let url = format!(
+            "https://en.wikipedia.org/wiki/{}",
+            title.replace(' ', "_")
+        );
+        hits.push(SearchHit {
+            title: title.to_string(),
+            url,
+            snippet,
+        });
+        if hits.len() >= max {
+            break;
+        }
+    }
+    if hits.is_empty() {
+        None
+    } else {
+        Some(hits)
+    }
+}
+
+fn search_brave_api(client: &Client, query: &str, max: usize) -> Option<Vec<SearchHit>> {
+    let key = std::env::var("BRAVE_SEARCH_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty())?;
+    let count = max.clamp(3, 20);
+    let resp = client
+        .get("https://api.search.brave.com/res/v1/web/search")
+        .header("X-Subscription-Token", key.trim())
+        .header("Accept", "application/json")
+        .query(&[("q", query), ("count", &count.to_string())])
+        .send()
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json: BraveApiResponse = resp.json().ok()?;
+    let web = json.web?;
+    let hits: Vec<SearchHit> = web
+        .results
+        .into_iter()
+        .filter(|r| !r.url.is_empty() && !r.title.is_empty())
+        .map(|r| SearchHit {
+            title: r.title,
+            url: r.url,
+            snippet: r.description,
+        })
+        .collect();
+    if hits.is_empty() {
+        None
+    } else {
+        Some(hits)
+    }
+}
+
+fn dedupe_hits(hits: Vec<SearchHit>) -> Vec<SearchHit> {
+    let mut out = Vec::new();
+    for h in hits {
+        let key = h.url.to_ascii_lowercase();
+        if out.iter().any(|x: &SearchHit| x.url.to_ascii_lowercase() == key) {
+            continue;
+        }
+        out.push(h);
+    }
+    out
+}
+
+fn limit_wikipedia(hits: Vec<SearchHit>, max: usize) -> Vec<SearchHit> {
+    let all_wiki = hits
+        .iter()
+        .all(|h| h.url.to_ascii_lowercase().contains("wikipedia.org"));
+    let wiki_cap = if all_wiki { max } else { 1 };
+    let mut wiki = 0usize;
+    let mut out = Vec::new();
+    for h in hits {
+        let is_wiki = h.url.to_ascii_lowercase().contains("wikipedia.org");
+        if is_wiki {
+            if wiki >= wiki_cap {
+                continue;
+            }
+            wiki += 1;
+        }
+        out.push(h);
+        if out.len() >= max {
+            break;
+        }
+    }
+    out
+}
+
+fn search_bing(client: &Client, query: &str, max: usize) -> Option<Vec<SearchHit>> {
+    let url = format!(
+        "https://www.bing.com/search?q={}&setlang=en-US",
+        percent_encode_query(query),
+    );
+    let html = browser_get(client, &url).ok()?;
+    if is_bot_wall(&html) {
+        return None;
+    }
+    let mut hits = Vec::new();
+    let lower = html.to_ascii_lowercase();
+    let mut i = 0usize;
+    while hits.len() < max * 3 {
+        let Some(idx) = lower[i..].find("class=\"b_algo\"") else {
+            break;
+        };
+        let pos = i + idx;
+        let slice = &html[pos..pos.saturating_add(9000).min(html.len())];
+        let h2_needle = "<h2><a";
+        let h2_pos = slice.to_ascii_lowercase().find(h2_needle);
+        let Some(h2_pos) = h2_pos else {
+            i = pos + 1;
+            continue;
+        };
+        let link = &slice[h2_pos..];
+        let Some(href_start) = link.find("href=\"") else {
+            i = pos + 1;
+            continue;
+        };
+        let href_slice = &link[href_start + 6..];
+        let Some(href_end) = href_slice.find('"') else {
+            i = pos + 1;
+            continue;
+        };
+        let raw_href = href_slice[..href_end].trim();
+        let resolved = decode_bing_redirect_url(raw_href);
+        let Some(gt) = href_slice.find('>') else {
+            i = pos + 1;
+            continue;
+        };
+        let title_html = &href_slice[gt + 1..];
+        let Some(lt) = title_html.find("</a>") else {
+            i = pos + 1;
+            continue;
+        };
+        let title = html_to_text(&title_html[..lt]);
+        let mut snippet = String::new();
+        if let Some(cap) = slice.find("class=\"b_lineclamp") {
+            let tail = &slice[cap..];
+            if let Some(end_p) = tail.find("</p>") {
+                snippet = html_to_text(&tail[..end_p]);
+            }
+        }
+        if resolved.starts_with("http") && title.len() > 2 {
+            hits.push(SearchHit {
+                title,
+                url: resolved,
+                snippet,
+            });
+        }
+        i = pos + 1;
+    }
+    relevance_filter(hits, query)
+}
+
+fn format_search_results(query: &str, provider: &str, hits: &[SearchHit]) -> String {
+    let mut lines = vec![
+        format!("Query: {}", query.trim()),
+        format!("Provider: {provider}"),
+        String::new(),
+    ];
+    for (n, h) in hits.iter().enumerate() {
+        lines.push(format!("{}. {} — {}", n + 1, h.title, h.url));
+        if !h.snippet.is_empty() {
+            let snip = clip_text(&h.snippet, 280);
+            lines.push(format!("   {snip}"));
+        }
+    }
+    lines.push(
+        "\nUse web_fetch on the best links above for full page text.".to_string(),
+    );
+    lines.join("\n")
+}
+
+pub(crate) fn percent_encode_query(q: &str) -> String {
+    let mut out = String::new();
+    for b in q.trim().bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[derive(Serialize)]
+pub struct SearchHitDto {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+fn web_search_impl(query: String, max_results: Option<usize>) -> Result<String, String> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Err("query is required".into());
+    }
+    let max_results = max_results.unwrap_or(8).clamp(3, 12);
+    let hits = crate::web_search::collect_web_search_hits(q, max_results)?;
+    Ok(format!(
+        "Query: {q}\nProvider: DuckDuckGo HTML\n\n{}",
+        crate::web_search::format_search_context(&hits)
+    ))
+}
+
+#[tauri::command]
+pub async fn web_search(query: String, max_results: Option<usize>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || web_search_impl(query, max_results))
+        .await
+        .map_err(|e| format!("web_search task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn web_search_hits(
+    query: String,
+    max_results: Option<usize>,
+) -> Result<Vec<SearchHitDto>, String> {
+    let max = max_results.unwrap_or(10).clamp(1, 12);
+    tauri::async_runtime::spawn_blocking(move || {
+        let hits = crate::web_search::collect_web_search_hits(&query, max)?;
+        Ok(hits
+            .into_iter()
+            .map(|h| SearchHitDto {
+                title: h.title,
+                url: h.url,
+                snippet: h.snippet,
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| format!("web_search_hits task failed: {e}"))?
+}
+
+================================================================================
+# webSearchPipeline.ts
+# file: src/webSearchPipeline.ts
+================================================================================
+import { debugLog } from "./debugLog";
+
+export type WebSearchHit = {
+  title: string;
+  url: string;
+  snippet: string;
+};
+
+export const WEB_SEARCH_INSTRUCTIONS = `## Web search (active)
+Fresh web results are appended below this prompt. Use them for current events, facts, and anything that needs up-to-date or external verification.
+- Cite with markdown links: [short label](full URL). Prefer site name or article title as the label.
+- Only claim what the snippets support; if results are thin or conflicting, say that plainly and note disagreement.
+- Synthesize across snippets — don't copy one snippet verbatim as the whole answer.
+- Prefer primary sources (docs, official sites, papers) over SEO fluff when snippets disagree.
+- Do not dump a raw source list at the end — the UI already shows sources from your links.`;
+
+export function formatSearchContext(hits: WebSearchHit[]): string {
+  if (!hits.length) {
+    return "## Web search results\nNo results returned for this query. Answer from general knowledge and note that live search found nothing.";
+  }
+  const body = hits
+    .map(
+      (h, i) =>
+        `[${i + 1}] **${h.title}**\nURL: ${h.url}\n${h.snippet.trim() || "(no snippet)"}`,
+    )
+    .join("\n\n");
+  return `## Web search results\n${body}`;
+}
+
+function isTauri(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export async function runWebSearch(query: string): Promise<WebSearchHit[]> {
+  const q = query.trim().slice(0, 400);
+  if (!q) return [];
+
+  if (!isTauri()) {
+    throw new Error("Web search runs in the Ferrite desktop app.");
+  }
+
+  const t0 = performance.now();
+  debugLog("info", "web-pipeline", "invoke web_search_hits", { query: q });
+  const { invoke } = await import("@tauri-apps/api/core");
+  const hits = await invoke<WebSearchHit[]>("web_search_hits", {
+    query: q,
+    max_results: 10,
+  });
+  debugLog("info", "web-pipeline", `web_search_hits ok (${Math.round(performance.now() - t0)}ms)`, {
+    count: hits.length,
+  });
+
+  if (!hits.length) {
+    throw new Error("Search returned no parseable results");
+  }
+  return hits;
+}
+
+export function buildThreadContext(
+  messages: Array<{ role: string; content?: string; parts?: Array<{ type: string; content?: string }> }>,
+): string {
+  const lines: string[] = [];
+  for (const msg of messages.slice(-10)) {
+    if (msg.role === "user" && msg.content) {
+      lines.push(`User: ${msg.content.trim()}`);
+    } else if (msg.role === "assistant" && msg.parts) {
+      const text = msg.parts
+        .filter((p) => p.type === "text")
+        .map((p) => p.content ?? "")
+        .join("\n")
+        .trim();
+      if (text) lines.push(`Assistant: ${text.slice(0, 800)}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+================================================================================
+# mentionParse.ts
+# file: src/mentionParse.ts
+================================================================================
+const MENTION_RE = /@([a-zA-Z][\w-]*)/g;
+
+export type MentionParseResult = {
+  tags: string[];
+  forceWeb: boolean;
+  cleanText: string;
+};
+
+export function parseMentionTags(text: string): MentionParseResult {
+  const tags: string[] = [];
+  let forceWeb = false;
+
+  for (const m of text.matchAll(MENTION_RE)) {
+    const label = (m[1] ?? "").toLowerCase();
+    tags.push(label);
+    if (label === "web") forceWeb = true;
+  }
+
+  const cleanText = text
+    .replace(MENTION_RE, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  return {
+    tags,
+    forceWeb,
+    cleanText: cleanText || text.trim(),
+  };
+}
+
+================================================================================
+# searchRouter.ts
+# file: src/searchRouter.ts
+================================================================================
+const SEARCH_GATE_SYSTEM = `You decide if the latest user message needs live web search before answering. You may see recent thread context — use it to interpret follow-ups ("what about them?", "price now?").
+Search when: current events, news, weather, prices, sports scores, product releases, "today"/"latest"/"now", verifying fast-changing facts, finding official links, local hours, stock/crypto, election results, who won, release dates after 2024, comparing products/services the user is shopping for, library/framework **version** or breaking changes, API docs, error messages that look version-specific, anything likely wrong without fresh data.
+Do NOT search when: pure math, creative writing, roleplay, personal advice, memory or feelings, stable history/science taught in school, rewriting text, explaining well-known concepts, casual chat, song lyrics, hypotheticals, pure UI/design feedback — unless the user clearly needs a live URL or current fact.
+Reply JSON only: {"search":boolean,"query":string}
+If search is true, query is a concise search-engine query (max 14 words) including disambiguation from context. If false, query must be "".`;
+
+export type SearchGateResult = {
+  search: boolean;
+  query: string;
+  usage?: { prompt_tokens?: number; completion_tokens?: number };
+};
+
+export async function shouldSearchWeb(
+  apiKey: string,
+  userMessage: string,
+  threadContext?: string,
+): Promise<SearchGateResult> {
+  const text = userMessage.trim();
+  if (!text) return { search: false, query: "" };
+
+  const userBlock = threadContext?.trim()
+    ? `Recent thread:\n${threadContext.trim().slice(0, 2400)}\n\nLatest message:\n${text.slice(0, 2000)}`
+    : text.slice(0, 2000);
+
+  const res = await fetch("https://api.deepseek.com/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: "deepseek-chat",
+      messages: [
+        { role: "system", content: SEARCH_GATE_SYSTEM },
+        { role: "user", content: userBlock },
+      ],
+      stream: false,
+      temperature: 0,
+      max_tokens: 80,
+      response_format: { type: "json_object" },
+    }),
+  });
+
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Search gate ${res.status}: ${body.slice(0, 200)}`);
+  }
+
+  const json = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number };
+  };
+  const raw = json.choices?.[0]?.message?.content ?? "{}";
+  let parsed: { search?: boolean; query?: string };
+  try {
+    parsed = JSON.parse(raw) as { search?: boolean; query?: string };
+  } catch {
+    return { search: false, query: "" };
+  }
+
+  return {
+    search: parsed.search === true,
+    query: typeof parsed.query === "string" ? parsed.query.trim() : "",
+    usage: json.usage,
+  };
+}
+
+================================================================================
+# searchShellPolicy.ts
+# file: src/searchShellPolicy.ts
+================================================================================
+/** Block agent from using shell HTTP clients as a web_search workaround. */
+export function isDisallowedSearchShell(command: string): boolean {
+  const c = command.trim().toLowerCase();
+  if (!/\b(curl|wget|fetch)\b/.test(c)) {
+    return false;
+  }
+  return (
+    c.includes("duckduckgo") ||
+    c.includes("api.duckduckgo") ||
+    c.includes("bing.com/search") ||
+    c.includes("google.com/search") ||
+    (c.includes("format=json") && c.includes("no_html")) ||
+    (c.includes("wikipedia.org") &&
+      (c.includes("api.php") || c.includes("opensearch")))
+  );
+}
+
+export const DISALLOWED_SEARCH_SHELL_MESSAGE =
+  "Shell web search is disabled (curl/wget to search engines or Wikipedia API). Web search runs automatically before the turn (or use @web). Use web_fetch on a normal site URL — do not retry search via terminal_exec.";
+
+================================================================================
+# assistantTurn.ts
+# file: src/assistantTurn.ts
+================================================================================
+import { ADE_SYSTEM_PROMPT } from "./adeSystemPrompt";
+import { parseMentionTags } from "./mentionParse";
+import { shouldSearchWeb } from "./searchRouter";
+import {
+  WEB_SEARCH_INSTRUCTIONS,
+  buildThreadContext,
+  formatSearchContext,
+  runWebSearch,
+} from "./webSearchPipeline";
+import { runAgentToolByName, toolKindFromName } from "./agentToolRunner";
+import {
+  DISALLOWED_SEARCH_SHELL_MESSAGE,
+  isDisallowedSearchShell,
+} from "./searchShellPolicy";
+import { debugLog } from "./debugLog";
+import {
+  isCommandAutoAllowed,
+  setCommandAutoAllowed,
+  waitForCommandApproval,
+} from "./commandApproval";
+import type { ModelId } from "./models";
+import {
+  appendAssistantPart,
+  markAssistantToolDone,
+  newMessageId,
+  updateAssistantTextPart,
+  updateCommandApprovalPart,
+  type AssistantToolPart,
+  type Chat,
+  type ChatMessage,
+  type CommandApprovalStatus,
+} from "./chatStore";
+import { streamDeepseekChat } from "./deepseekStream";
+import {
+  assertModelReady,
+  resolveApiModel,
+  type ApiChatMessage,
+  type ApiToolCall,
+} from "./modelApi";
+import { parseOfferFollowUpTool } from "./parseOfferFollowUpTool";
+import { openAiToolsForAde } from "./openaiToolSchemas";
+
+const MAX_TOOL_ROUNDS = 12;
+
+type SetChats = (fn: (prev: Chat[]) => Chat[]) => void;
+
+type Params = {
+  chatId: string;
+  assistantId: string;
+  modelId: ModelId;
+  getMessages: () => ChatMessage[];
+  setChats: SetChats;
+  setStreamingTextPartId: (id: string | null) => void;
+  signal?: AbortSignal;
+};
+
+function uiMessagesToApi(
+  thread: ChatMessage[],
+  opts?: { systemSuffix?: string; lastUserCleanText?: string },
+): ApiChatMessage[] {
+  let system = ADE_SYSTEM_PROMPT;
+  if (opts?.systemSuffix) {
+    system += opts.systemSuffix;
+  }
+  const api: ApiChatMessage[] = [{ role: "system", content: system }];
+
+  for (let i = 0; i < thread.length; i += 1) {
+    const msg = thread[i]!;
+    if (msg.role === "user") {
+      const isLastUser = !thread.slice(i + 1).some((m) => m.role === "user");
+      const content =
+        isLastUser && opts?.lastUserCleanText
+          ? opts.lastUserCleanText
+          : msg.content;
+      api.push({ role: "user", content });
+      continue;
+    }
+    const text = msg.parts
+      .filter((p) => p.type === "text")
+      .map((p) => p.content)
+      .join("\n\n")
+      .trim();
+    if (text) api.push({ role: "assistant", content: text });
+  }
+
+  return api;
+}
+
+function addToolPart(
+  setChats: SetChats,
+  chatId: string,
+  assistantId: string,
+  tool: AssistantToolPart,
+) {
+  setChats((prev) =>
+    prev.map((c) =>
+      c.id === chatId
+        ? {
+            ...c,
+            messages: appendAssistantPart(c.messages, assistantId, tool),
+          }
+        : c,
+    ),
+  );
+}
+
+export async function runAssistantTurn(params: Params) {
+  const { chatId, assistantId, modelId, setChats, setStreamingTextPartId } =
+    params;
+
+  const thread = params.getMessages();
+
+  try {
+    const { apiKey } = assertModelReady(modelId);
+    const model = resolveApiModel(modelId);
+    const tools = openAiToolsForAde();
+
+    const lastUser = [...thread].reverse().find((m) => m.role === "user");
+    const rawUserText = lastUser?.role === "user" ? lastUser.content : "";
+    const mentionMeta = parseMentionTags(rawUserText);
+    const threadContext = buildThreadContext(thread);
+    const searchSeed = mentionMeta.cleanText || rawUserText;
+
+    let systemSuffix = "";
+
+    if (searchSeed) {
+      let gate = { search: false, query: "" };
+      try {
+        gate = await shouldSearchWeb(apiKey, searchSeed, threadContext);
+      } catch (gateErr) {
+        debugLog("warn", "search-gate", "gate failed", gateErr);
+      }
+      const doSearch = mentionMeta.forceWeb === true || gate.search;
+      if (doSearch) {
+        const query =
+          mentionMeta.forceWeb && !gate.search
+            ? searchSeed.slice(0, 400)
+            : gate.query || searchSeed;
+        const webToolId = newMessageId();
+        addToolPart(setChats, chatId, assistantId, {
+          type: "tool",
+          id: webToolId,
+          kind: "web_search",
+          path: query,
+          status: "running",
+        });
+
+        try {
+          const hits = await runWebSearch(query);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: markAssistantToolDone(
+                      c.messages,
+                      assistantId,
+                      webToolId,
+                    ),
+                  }
+                : c,
+            ),
+          );
+          systemSuffix = `\n\n${WEB_SEARCH_INSTRUCTIONS}\n\n${formatSearchContext(hits)}`;
+          debugLog("info", "web-pipeline", "injected search context", {
+            query,
+            hits: hits.length,
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: markAssistantToolDone(
+                      c.messages,
+                      assistantId,
+                      webToolId,
+                    ),
+                  }
+                : c,
+            ),
+          );
+          throw new Error(`Web search failed: ${message}`);
+        }
+      }
+    }
+
+    let apiMessages = uiMessagesToApi(thread, {
+      systemSuffix,
+      lastUserCleanText:
+        mentionMeta.cleanText && mentionMeta.cleanText !== rawUserText
+          ? mentionMeta.cleanText
+          : undefined,
+    });
+    let turnTextPartId: string | null = null;
+    let committedText = "";
+
+    const pushTurnText = (fullText: string) => {
+      if (!fullText) return;
+      if (!turnTextPartId) {
+        turnTextPartId = newMessageId();
+        setStreamingTextPartId(turnTextPartId);
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id === chatId
+              ? {
+                  ...c,
+                  messages: appendAssistantPart(c.messages, assistantId, {
+                    type: "text",
+                    id: turnTextPartId!,
+                    content: fullText,
+                  }),
+                }
+              : c,
+          ),
+        );
+        return;
+      }
+      const id = turnTextPartId;
+      setStreamingTextPartId(id);
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: updateAssistantTextPart(
+                  c.messages,
+                  assistantId,
+                  id,
+                  fullText,
+                ),
+              }
+            : c,
+        ),
+      );
+    };
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
+      if (params.signal?.aborted) return;
+
+      let roundText = "";
+
+      const streamResult = await streamDeepseekChat({
+        apiKey,
+        model,
+        messages: apiMessages,
+        tools,
+        signal: params.signal,
+        onTextDelta: (delta) => {
+          roundText += delta;
+          const fullText =
+            committedText && roundText
+              ? `${committedText}\n\n${roundText}`
+              : `${committedText}${roundText}`;
+          pushTurnText(fullText);
+        },
+      });
+
+      setStreamingTextPartId(null);
+
+      const roundContent = roundText || streamResult.content || "";
+      if (roundContent.trim()) {
+        committedText =
+          committedText && roundContent
+            ? `${committedText}\n\n${roundContent}`
+            : committedText || roundContent;
+        pushTurnText(committedText);
+      }
+
+      const assistantApi: ApiChatMessage = {
+        role: "assistant",
+        content: streamResult.content || null,
+      };
+
+      if (streamResult.toolCalls.length === 0) {
+        if (!turnTextPartId && streamResult.content?.trim()) {
+          pushTurnText(streamResult.content);
+        }
+        return;
+      }
+
+      const apiToolCalls: ApiToolCall[] = streamResult.toolCalls.map((t) => ({
+        id: t.id || `call_${newMessageId()}`,
+        type: "function" as const,
+        function: { name: t.name, arguments: t.arguments },
+      }));
+      assistantApi.tool_calls = apiToolCalls;
+      apiMessages = [...apiMessages, assistantApi];
+
+      let roundHadWorkspaceTools = false;
+
+      for (const call of apiToolCalls) {
+        if (params.signal?.aborted) return;
+
+        if (call.function.name === "offer_follow_up") {
+          const offer = parseOfferFollowUpTool(call.function.arguments);
+          if (offer) {
+            setChats((prev) =>
+              prev.map((c) =>
+                c.id === chatId
+                  ? {
+                      ...c,
+                      messages: appendAssistantPart(c.messages, assistantId, {
+                        type: "follow_up_offer",
+                        id: newMessageId(),
+                        question: offer.question,
+                        acceptMessage: offer.acceptMessage,
+                      }),
+                    }
+                  : c,
+              ),
+            );
+          }
+          apiMessages = [
+            ...apiMessages,
+            {
+              role: "tool",
+              tool_call_id: call.id,
+              content: offer
+                ? "Tab follow-up registered for the user."
+                : "Error: offer_follow_up requires question ending with ?",
+            },
+          ];
+          continue;
+        }
+
+        roundHadWorkspaceTools = true;
+
+        const toolUiId = newMessageId();
+        let path = ".";
+        let parsed: {
+          path?: string;
+          pattern?: string;
+          new_name?: string;
+          from?: string;
+          to?: string;
+          command?: string;
+          title?: string;
+          terminal_id?: string;
+          close_all?: boolean;
+          reason?: string;
+          url?: string;
+          query?: string;
+        } = {};
+        try {
+          parsed = JSON.parse(call.function.arguments) as typeof parsed;
+          if (
+            call.function.name === "web_fetch" &&
+            typeof parsed.url === "string"
+          ) {
+            path = parsed.url.trim();
+          } else if (
+            call.function.name === "grep" &&
+            typeof parsed.pattern === "string"
+          ) {
+            path = parsed.pattern.trim();
+          } else if (
+            call.function.name === "rename_file" &&
+            typeof parsed.path === "string" &&
+            typeof parsed.new_name === "string"
+          ) {
+            path = `${parsed.path} → ${parsed.new_name.trim()}`;
+          } else if (
+            call.function.name === "move_file" &&
+            typeof parsed.from === "string" &&
+            typeof parsed.to === "string"
+          ) {
+            path = `${parsed.from} → ${parsed.to.trim()}`;
+          } else if (
+            call.function.name === "terminal_exec" &&
+            typeof parsed.command === "string"
+          ) {
+            path = parsed.command;
+          } else if (
+            call.function.name === "create_terminal" &&
+            typeof parsed.title === "string" &&
+            parsed.title.trim()
+          ) {
+            path = parsed.title.trim();
+          } else if (typeof parsed.path === "string") {
+            path = parsed.path;
+          } else if (call.function.name === "create_terminal") {
+            path = "New shell";
+          } else if (call.function.name === "close_terminal") {
+            path = parsed.close_all
+              ? "all"
+              : parsed.terminal_id?.trim() || "terminal";
+          }
+        } catch {
+          /* keep default */
+        }
+
+        const kind =
+          toolKindFromName(call.function.name) ?? ("read" as const);
+
+        let result: Awaited<ReturnType<typeof runAgentToolByName>>["result"] | undefined;
+
+        const command =
+          typeof parsed.command === "string" ? parsed.command.trim() : "";
+        const reason =
+          typeof parsed.reason === "string" && parsed.reason.trim()
+            ? parsed.reason.trim()
+            : "";
+        const useInteractive =
+          typeof parsed.terminal_id === "string" &&
+          parsed.terminal_id.trim().length > 0;
+
+        if (
+          call.function.name === "terminal_exec" &&
+          command &&
+          isDisallowedSearchShell(command)
+        ) {
+          result = {
+            ok: false,
+            error: DISALLOWED_SEARCH_SHELL_MESSAGE,
+          };
+        }
+
+        const needsApproval =
+          call.function.name === "terminal_exec" &&
+          !useInteractive &&
+          !!command &&
+          !result &&
+          !isCommandAutoAllowed();
+
+        const wentThroughApproval = needsApproval;
+
+        if (needsApproval) {
+          const approvalId = newMessageId();
+          const decisionPromise = waitForCommandApproval(approvalId);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: appendAssistantPart(c.messages, assistantId, {
+                      type: "command_approval",
+                      id: approvalId,
+                      command,
+                      reason,
+                      status: "pending",
+                    }),
+                  }
+                : c,
+            ),
+          );
+
+          const decision = await decisionPromise;
+          const status: CommandApprovalStatus =
+            decision === "decline"
+              ? "declined"
+              : decision === "allow_always"
+                ? "allow_always"
+                : "accepted";
+
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: updateCommandApprovalPart(
+                      c.messages,
+                      assistantId,
+                      approvalId,
+                      status,
+                    ),
+                  }
+                : c,
+            ),
+          );
+
+          if (decision === "allow_always") setCommandAutoAllowed();
+          if (decision === "decline") {
+            result = {
+              ok: false,
+              error: "User declined running this command.",
+            };
+          }
+        }
+
+        addToolPart(setChats, chatId, assistantId, {
+          type: "tool",
+          id: toolUiId,
+          kind,
+          path,
+          status: "running",
+          hideFromTimeline: wentThroughApproval,
+        });
+
+        if (result === undefined) {
+          const ran = await runAgentToolByName(
+            call.function.name,
+            call.function.arguments,
+          );
+          result = ran.result;
+        }
+
+        const payload = result.ok
+          ? result.summary
+          : `Error: ${result.error}`;
+
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id === chatId
+              ? {
+                  ...c,
+                  messages: markAssistantToolDone(
+                    c.messages,
+                    assistantId,
+                    toolUiId,
+                  ),
+                }
+              : c,
+          ),
+        );
+
+        apiMessages = [
+          ...apiMessages,
+          {
+            role: "tool",
+            tool_call_id: call.id,
+            content: payload,
+          },
+        ];
+      }
+
+      if (!roundHadWorkspaceTools) return;
+    }
+
+    appendErrorPart(
+      setChats,
+      chatId,
+      assistantId,
+      "Stopped after too many tool rounds.",
+    );
+  } catch (err) {
+    setStreamingTextPartId(null);
+    const message = err instanceof Error ? err.message : String(err);
+    debugLog("error", "assistant", "turn failed", message);
+    appendErrorPart(setChats, chatId, assistantId, message);
+  }
+}
+
+function appendErrorPart(
+  setChats: SetChats,
+  chatId: string,
+  assistantId: string,
+  message: string,
+) {
+  debugLog("warn", "assistant", message);
+  setChats((prev) =>
+    prev.map((c) =>
+      c.id === chatId
+        ? {
+            ...c,
+            messages: appendAssistantPart(c.messages, assistantId, {
+              type: "text",
+              id: newMessageId(),
+              content: message,
+            }),
+          }
+        : c,
+    ),
+  );
+}
+
+================================================================================
+# agentToolActions.ts
+# file: src/agentToolActions.ts
+================================================================================
+import type { IconSvgElement } from "@hugeicons/react";
+import {
+  Cancel01Icon,
+  ComputerTerminal01Icon,
+  FileAddIcon,
+  FileEditIcon,
+  FileMinusIcon,
+  FileSearchIcon,
+  FileViewIcon,
+  Folder01Icon,
+  FolderFileStorageIcon,
+  GlobeIcon,
+  PlayIcon,
+  Search01Icon,
+  TextIcon,
+} from "@hugeicons/core-free-icons";
+
+/** File / workspace tools the agent can invoke (UI + future backend). */
+export const TOOL_ACTION_KINDS = [
+  "read",
+  "edit",
+  "create",
+  "delete",
+  "list",
+  "search",
+  "grep",
+  "rename",
+  "move",
+  "terminal_create",
+  "terminal_exec",
+  "terminal_close",
+  "web_fetch",
+  "web_search",
+] as const;
+
+export type ToolActionKind = (typeof TOOL_ACTION_KINDS)[number];
+
+export type AgentToolDefinition = {
+  kind: ToolActionKind;
+  /** Stable id for model / RPC (snake_case). */
+  name: string;
+  description: string;
+};
+
+export const BASIC_AGENT_TOOLS: AgentToolDefinition[] = [
+  {
+    kind: "read",
+    name: "read_file",
+    description: "Read the contents of a file at the given path.",
+  },
+  {
+    kind: "edit",
+    name: "edit_file",
+    description: "Apply edits to an existing file.",
+  },
+  {
+    kind: "create",
+    name: "create_file",
+    description: "Create a new file with the given content.",
+  },
+  {
+    kind: "delete",
+    name: "delete_file",
+    description: "Delete a file at the given path.",
+  },
+  {
+    kind: "list",
+    name: "list_directory",
+    description: "List files and folders in a directory.",
+  },
+  {
+    kind: "search",
+    name: "search_files",
+    description: "Search file contents or names in the workspace (not the public web).",
+  },
+  {
+    kind: "grep",
+    name: "grep",
+    description:
+      "Ripgrep-style search in the workspace (regex). Returns path:line:content hits. Uses ripgrep when installed.",
+  },
+  {
+    kind: "rename",
+    name: "rename_file",
+    description: "Rename a file or folder in place (new name only, same directory).",
+  },
+  {
+    kind: "move",
+    name: "move_file",
+    description: "Move or rename a file/folder to a new relative path (creates parent dirs).",
+  },
+  {
+    kind: "web_fetch",
+    name: "web_fetch",
+    description:
+      "GET a public https URL (HTML→text). Search phrases and duckduckgo.com/?q= URLs are resolved to search results, not raw SERP HTML.",
+  },
+  {
+    kind: "terminal_create",
+    name: "create_terminal",
+    description:
+      "Open a new interactive shell terminal in the workspace (visible to the user in the terminal panel).",
+  },
+  {
+    kind: "terminal_exec",
+    name: "terminal_exec",
+    description:
+      "Run a shell command in the workspace (background), including curl/npm/git/tests. User approves via a card unless Allow Always. Prefer this over telling the user to run commands manually.",
+  },
+  {
+    kind: "terminal_close",
+    name: "close_terminal",
+    description:
+      "Close one terminal session by id, or close all open terminals. Kills the shell process and removes the tab.",
+  },
+];
+
+const META: Record<
+  ToolActionKind,
+  { verb: string; icon: IconSvgElement }
+> = {
+  read: { verb: "Read", icon: FileViewIcon },
+  edit: { verb: "Edit", icon: FileEditIcon },
+  create: { verb: "Create", icon: FileAddIcon },
+  delete: { verb: "Delete", icon: FileMinusIcon },
+  list: { verb: "List", icon: Folder01Icon },
+  search: { verb: "Search", icon: FileSearchIcon },
+  grep: { verb: "Grep", icon: TextIcon },
+  rename: { verb: "Rename", icon: FileEditIcon },
+  move: { verb: "Move", icon: FolderFileStorageIcon },
+  web_fetch: { verb: "Fetch", icon: GlobeIcon },
+  web_search: { verb: "Web search", icon: Search01Icon },
+  terminal_create: { verb: "Terminal", icon: ComputerTerminal01Icon },
+  terminal_exec: { verb: "Run", icon: PlayIcon },
+  terminal_close: { verb: "Close terminal", icon: Cancel01Icon },
+};
+
+export function toolActionLabel(kind: ToolActionKind, path: string): string {
+  if (kind === "grep") {
+    return `Grep — ${path}`;
+  }
+  if (kind === "rename" || kind === "move") {
+    return path;
+  }
+  if (kind === "web_search") {
+    return `Web search — ${path}`;
+  }
+  if (kind === "web_fetch") {
+    return `Fetch ${path}`;
+  }
+  if (kind === "terminal_create" && path) {
+    return `Terminal — ${path}`;
+  }
+  if (kind === "terminal_exec") {
+    return `Run ${path}`;
+  }
+  if (kind === "terminal_close") {
+    return path === "all" ? "Close all terminals" : `Close ${path}`;
+  }
+  return `${META[kind].verb} ${path}`;
+}
+
+export function toolActionIcon(kind: ToolActionKind): IconSvgElement {
+  return META[kind].icon;
+}
+
+export function isToolActionKind(value: string): value is ToolActionKind {
+  return (TOOL_ACTION_KINDS as readonly string[]).includes(value);
+}

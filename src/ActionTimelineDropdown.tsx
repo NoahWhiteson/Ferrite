@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { useMemo, useState } from "react";
 import { toolActionIcon, toolActionLabel } from "./agentToolActions";
 import type { AssistantToolPart } from "./chatStore";
+import { ToolLineDiff, showsLineDiff } from "./ToolLineDiff";
 
 type Props = {
   tools: AssistantToolPart[];
@@ -88,6 +89,14 @@ export function ActionTimelineDropdown({ tools }: Props) {
                   />
                   <span className="action-timeline__step-label">
                     {toolActionLabel(tool.kind, tool.path)}
+                    {tool.status === "done" &&
+                    showsLineDiff(tool.kind, tool.linesAdded, tool.linesRemoved) ? (
+                      <ToolLineDiff
+                        className="action-timeline__step-diff"
+                        linesAdded={tool.linesAdded}
+                        linesRemoved={tool.linesRemoved}
+                      />
+                    ) : null}
                   </span>
                 </motion.li>
               ))}

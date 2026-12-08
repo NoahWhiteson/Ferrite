@@ -27,10 +27,12 @@ export function ProfileCard({ expanded, onOpenSettings }: Props) {
   return (
     <>
     <DropdownMenu
-      className="profile-card-wrap"
-      menuClassName="profile-dropdown-menu"
+      className={`profile-card-wrap${expanded ? "" : " profile-card-wrap--collapsed"}`}
+      menuClassName={`profile-dropdown-menu${expanded ? "" : " profile-dropdown-menu--rail"}`}
       menuAriaLabel="Profile"
-      placement="top"
+      placement={expanded ? "top" : "right"}
+      align="start"
+      portal={!expanded}
       trigger={({ open: isOpen, toggle, menuId }) => (
         <button
           type="button"

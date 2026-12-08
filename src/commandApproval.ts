@@ -1,3 +1,5 @@
+import { terminalAllowAlwaysEnabled } from "./approvalPolicy";
+
 export type CommandApprovalDecision = "accept" | "decline" | "allow_always";
 
 const STORAGE_KEY = "ade-command-auto-allow";
@@ -5,6 +7,7 @@ const STORAGE_KEY = "ade-command-auto-allow";
 const resolvers = new Map<string, (decision: CommandApprovalDecision) => void>();
 
 export function isCommandAutoAllowed(): boolean {
+  if (!terminalAllowAlwaysEnabled()) return false;
   try {
     return localStorage.getItem(STORAGE_KEY) === "1";
   } catch {

@@ -1,6 +1,7 @@
 import type { IconSvgElement } from "@hugeicons/react";
 import {
   Cancel01Icon,
+  Chat01Icon,
   ComputerTerminal01Icon,
   FileAddIcon,
   FileEditIcon,
@@ -31,7 +32,15 @@ export const TOOL_ACTION_KINDS = [
   "terminal_close",
   "web_fetch",
   "web_search",
+  "chat_list",
+  "chat_read",
+  "chat_rename",
+  "chat_delete",
+  "chat_cleanup",
+  "skill_list",
+  "skill_use",
 ] as const;
+/** skill_use is invoked via per-skill tool names from the catalog (e.g. design_skill). */
 
 export type ToolActionKind = (typeof TOOL_ACTION_KINDS)[number];
 
@@ -96,6 +105,36 @@ export const BASIC_AGENT_TOOLS: AgentToolDefinition[] = [
       "GET a public https URL (HTML→text). Search phrases and duckduckgo.com/?q= URLs are resolved to search results, not raw SERP HTML.",
   },
   {
+    kind: "chat_list",
+    name: "list_chats",
+    description:
+      "List chats in the Ferrite sidebar (id, title, message count, archived). Use before read_chat when you need another thread.",
+  },
+  {
+    kind: "chat_read",
+    name: "read_chat",
+    description:
+      "Read messages from a chat by id (includes user + assistant text). Use for context from past conversations.",
+  },
+  {
+    kind: "chat_rename",
+    name: "rename_chat",
+    description:
+      "Rename a sidebar chat. Requires user approval on the approval card.",
+  },
+  {
+    kind: "chat_delete",
+    name: "delete_chat",
+    description:
+      "Permanently delete one sidebar chat. Requires user approval on the approval card.",
+  },
+  {
+    kind: "chat_cleanup",
+    name: "cleanup_chats",
+    description:
+      "Permanently delete multiple sidebar chats in one step (e.g. empty, stale, or duplicate threads). Shows a single approval card listing all chats. Call list_chats first to pick ids. Never delete the active chat unless the user asked to.",
+  },
+  {
     kind: "terminal_create",
     name: "create_terminal",
     description:
@@ -105,13 +144,19 @@ export const BASIC_AGENT_TOOLS: AgentToolDefinition[] = [
     kind: "terminal_exec",
     name: "terminal_exec",
     description:
-      "Run a shell command in the workspace (background), including curl/npm/git/tests. User approves via a card unless Allow Always. Prefer this over telling the user to run commands manually.",
+      "Run a shell command in the workspace. Dev servers and long-running processes open in the visible terminal panel; other commands run in the background. Set destructive and requires_approval. Prefer this over telling the user to run commands manually.",
   },
   {
     kind: "terminal_close",
     name: "close_terminal",
     description:
       "Close one terminal session by id, or close all open terminals. Kills the shell process and removes the tab.",
+  },
+  {
+    kind: "skill_list",
+    name: "list_skills",
+    description:
+      "List installed Shop skills and their tool names (e.g. design_skill).",
   },
 ];
 
@@ -133,6 +178,13 @@ const META: Record<
   terminal_create: { verb: "Terminal", icon: ComputerTerminal01Icon },
   terminal_exec: { verb: "Run", icon: PlayIcon },
   terminal_close: { verb: "Close terminal", icon: Cancel01Icon },
+  chat_list: { verb: "Chats", icon: Chat01Icon },
+  chat_read: { verb: "Read chat", icon: Chat01Icon },
+  chat_rename: { verb: "Rename chat", icon: Chat01Icon },
+  chat_delete: { verb: "Delete chat", icon: Chat01Icon },
+  chat_cleanup: { verb: "Remove chats", icon: Chat01Icon },
+  skill_list: { verb: "Skills", icon: Folder01Icon },
+  skill_use: { verb: "Use skill", icon: FileViewIcon },
 };
 
 export function toolActionLabel(kind: ToolActionKind, path: string): string {
@@ -148,6 +200,15 @@ export function toolActionLabel(kind: ToolActionKind, path: string): string {
   if (kind === "web_fetch") {
     return `Fetch ${path}`;
   }
+  if (kind === "chat_read" || kind === "chat_rename" || kind === "chat_delete") {
+    return path;
+  }
+  if (kind === "chat_list") {
+    return path || "All chats";
+  }
+  if (kind === "chat_cleanup") {
+    return path;
+  }
   if (kind === "terminal_create" && path) {
     return `Terminal — ${path}`;
   }
@@ -156,6 +217,12 @@ export function toolActionLabel(kind: ToolActionKind, path: string): string {
   }
   if (kind === "terminal_close") {
     return path === "all" ? "Close all terminals" : `Close ${path}`;
+  }
+  if (kind === "skill_list") {
+    return path || "Installed skills";
+  }
+  if (kind === "skill_use") {
+    return path || "Skill";
   }
   return `${META[kind].verb} ${path}`;
 }

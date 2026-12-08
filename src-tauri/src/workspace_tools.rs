@@ -433,3 +433,131 @@ pub fn workspace_run_command(command: String, wait_ms: Option<u64>) -> Result<St
     }
     Ok(combined)
 }
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagedAttachment {
+    pub relative_path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+}
+
+fn sanitize_attachment_file_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return "file".to_string();
+    }
+    trimmed
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || c == '.' || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn stage_attachment_dest(file_name: &str) -> Result<(String, PathBuf), String> {
+    let stem = format!(
+        "{}_{}",
+        uuid::Uuid::new_v4().simple(),
+        sanitize_attachment_file_name(file_name)
+    );
+    let relative_path = format!(".ade/attachments/{stem}");
+    let dest = resolve_under_workspace(&relative_path)?;
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    Ok((relative_path, dest))
+}
+
+#[tauri::command]
+pub fn stage_workspace_attachment(source_path: String) -> Result<StagedAttachment, String> {
+    let src = PathBuf::from(source_path.trim());
+    if !src.is_file() {
+        return Err("source file not found".into());
+    }
+    let file_name = src
+        .file_name()
+        .ok_or_else(|| "invalid source file name".to_string())?
+        .to_string_lossy()
+        .into_owned();
+    let (relative_path, dest) = stage_attachment_dest(&file_name)?;
+    fs::copy(&src, &dest).map_err(|e| e.to_string())?;
+    let size_bytes = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    Ok(StagedAttachment {
+        relative_path,
+        file_name,
+        size_bytes,
+    })
+}
+
+#[tauri::command]
+pub fn stage_workspace_attachment_bytes(
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<StagedAttachment, String> {
+    if bytes.is_empty() {
+        return Err("empty attachment".into());
+    }
+    let name = file_name.trim();
+    let file_name = if name.is_empty() {
+        "pasted-file".to_string()
+    } else {
+        name.to_string()
+    };
+    let (relative_path, dest) = stage_attachment_dest(&file_name)?;
+    fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+    Ok(StagedAttachment {
+        relative_path,
+        file_name,
+        size_bytes: bytes.len() as u64,
+    })
+}
+
+fn attachment_mime(ext: Option<&str>) -> &'static str {
+    match ext.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("bmp") => "image/bmp",
+        Some("svg") => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
+#[tauri::command]
+pub fn workspace_attachment_image_data_url(
+    relative_path: String,
+    max_bytes: u64,
+) -> Result<String, String> {
+    let path = resolve_under_workspace(relative_path.trim())?;
+    let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+    if meta.len() > max_bytes {
+        return Err(format!("image exceeds {max_bytes} byte cap"));
+    }
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let ext = path.extension().and_then(|e| e.to_str());
+    let mime = attachment_mime(ext);
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let b64 = STANDARD.encode(bytes);
+    Ok(format!("data:{mime};base64,{b64}"))
+}
+
+#[tauri::command]
+pub fn workspace_attachment_pdf_text(
+    relative_path: String,
+    max_chars: usize,
+) -> Result<String, String> {
+    let path = resolve_under_workspace(relative_path.trim())?;
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let text = pdf_extract::extract_text_from_mem(&bytes).map_err(|e| e.to_string())?;
+    let mut out = String::new();
+    for ch in text.chars().take(max_chars) {
+        out.push(ch);
+    }
+    Ok(out)
+}

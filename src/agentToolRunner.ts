@@ -3,7 +3,22 @@ import {
   DISALLOWED_SEARCH_SHELL_MESSAGE,
   isDisallowedSearchShell,
 } from "./searchShellPolicy";
+import {
+  isInteractiveServerCommand,
+  terminalTitleForCommand,
+} from "./terminalServerPolicy";
+import { focusTerminalPanel } from "./terminalUiBridge";
+import {
+  cleanupChatsByAgent,
+  deleteChatByAgent,
+  listChatsForAgent,
+  readChatForAgent,
+  renameChatByAgent,
+} from "./chatAgentBridge";
+import { countLineChanges } from "./fileLineStats";
 import { debugLog } from "./debugLog";
+import { getSkillIdForToolName } from "./skillCatalog";
+import { listSkillsForAgent, useSkillForAgent } from "./skillStore";
 
 export type ToolRunRequest = {
   kind: ToolActionKind;
@@ -16,7 +31,12 @@ export type ToolRunRequest = {
 };
 
 export type ToolRunResult =
-  | { ok: true; summary: string }
+  | {
+      ok: true;
+      summary: string;
+      linesAdded?: number;
+      linesRemoved?: number;
+    }
   | { ok: false; error: string };
 
 function isTauri(): boolean {
@@ -29,6 +49,7 @@ async function invoke<T>(cmd: string, args: Record<string, unknown>): Promise<T>
 }
 
 export function toolKindFromName(name: string): ToolActionKind | null {
+  if (getSkillIdForToolName(name)) return "skill_use";
   const def = BASIC_AGENT_TOOLS.find((t) => t.name === name);
   return def?.kind ?? null;
 }
@@ -60,6 +81,130 @@ async function runAgentToolByNameImpl(
       path: "?",
       result: { ok: false, error: `Unknown tool: ${name}` },
     };
+  }
+
+  if (kind === "skill_list") {
+    const entries = listSkillsForAgent();
+    const summary = entries.length
+      ? entries
+          .map(
+            (e) =>
+              `- ${e.toolName} (${e.id}): ${e.name} — ${e.description}`,
+          )
+          .join("\n")
+      : "(no skills installed — user can add skills from Shop)";
+    return {
+      kind,
+      path: `${entries.length} skills`,
+      result: { ok: true, summary: `Installed skills:\n${summary}` },
+    };
+  }
+
+  const skillIdFromTool = getSkillIdForToolName(name);
+  if (skillIdFromTool) {
+    const out = useSkillForAgent(skillIdFromTool);
+    return {
+      kind: "skill_use",
+      path: name,
+      result: out.ok
+        ? { ok: true, summary: out.summary }
+        : { ok: false, error: out.error },
+    };
+  }
+
+  if (kind === "chat_list") {
+    const includeArchived = args.include_archived === true;
+    const entries = listChatsForAgent().filter(
+      (e) => includeArchived || !e.archived,
+    );
+    const summary = entries.length
+      ? entries
+          .map(
+            (e) =>
+              `- ${e.id}\n  title: ${e.title}\n  messages: ${e.messageCount}${e.isActive ? "\n  (active chat)" : ""}${e.archived ? "\n  archived" : ""}`,
+          )
+          .join("\n")
+      : "(no chats)";
+    return {
+      kind,
+      path: `${entries.length} chats`,
+      result: { ok: true, summary: `Chats in ADE:\n${summary}` },
+    };
+  }
+
+  if (kind === "chat_read") {
+    const chatId = typeof args.chat_id === "string" ? args.chat_id.trim() : "";
+    const maxMessages =
+      typeof args.max_messages === "number" && Number.isFinite(args.max_messages)
+        ? args.max_messages
+        : 40;
+    try {
+      const summary = readChatForAgent(chatId, maxMessages);
+      return { kind, path: chatId, result: { ok: true, summary } };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        kind,
+        path: chatId || "?",
+        result: { ok: false, error: message },
+      };
+    }
+  }
+
+  if (kind === "chat_rename") {
+    const chatId = typeof args.chat_id === "string" ? args.chat_id.trim() : "";
+    const title = typeof args.title === "string" ? args.title.trim() : "";
+    try {
+      const summary = renameChatByAgent(chatId, title);
+      return { kind, path: title || chatId, result: { ok: true, summary } };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        kind,
+        path: title || chatId || "?",
+        result: { ok: false, error: message },
+      };
+    }
+  }
+
+  if (kind === "chat_delete") {
+    const chatId = typeof args.chat_id === "string" ? args.chat_id.trim() : "";
+    try {
+      const summary = deleteChatByAgent(chatId);
+      return { kind, path: chatId, result: { ok: true, summary } };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        kind,
+        path: chatId || "?",
+        result: { ok: false, error: message },
+      };
+    }
+  }
+
+  if (kind === "chat_cleanup") {
+    const raw = args.chat_ids;
+    const chatIds = Array.isArray(raw)
+      ? raw
+          .filter((id): id is string => typeof id === "string")
+          .map((id) => id.trim())
+          .filter(Boolean)
+      : [];
+    try {
+      const summary = cleanupChatsByAgent(chatIds);
+      return {
+        kind,
+        path: `${chatIds.length} chats`,
+        result: { ok: true, summary },
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        kind,
+        path: `${chatIds.length} chats`,
+        result: { ok: false, error: message },
+      };
+    }
   }
 
   if (kind === "web_fetch") {
@@ -287,6 +432,7 @@ async function runTerminalTool(
           command,
           waitMs,
         });
+        focusTerminalPanel(interactiveId);
         const clipped =
           output.length > 20_000
             ? `…${output.slice(-20_000)}`
@@ -294,6 +440,28 @@ async function runTerminalTool(
         return {
           ok: true,
           summary: `terminal_id: ${interactiveId}\n\n${clipped}`,
+        };
+      }
+
+      if (isInteractiveServerCommand(command)) {
+        const title = terminalTitleForCommand(command);
+        const info = await invoke<TerminalInfo>("terminal_spawn", {
+          title,
+          cwd: typeof args.cwd === "string" ? args.cwd : undefined,
+        });
+        const output = await invoke<string>("terminal_exec", {
+          id: info.id,
+          command,
+          waitMs: waitMs ?? 900,
+        });
+        focusTerminalPanel(info.id);
+        const clipped =
+          output.length > 12_000
+            ? `…${output.slice(-12_000)}`
+            : output || "(server starting — watch the terminal panel for live output)";
+        return {
+          ok: true,
+          summary: `Running in terminal "${info.title}" (id: ${info.id}). Long-lived process — live output is in the terminal panel; do not start the same server again via background shell.\n\n${clipped}`,
         };
       }
 
@@ -349,11 +517,27 @@ export async function runAgentTool(
         if (request.content == null) {
           return { ok: false, error: "content is required" };
         }
+        let before = "";
+        if (request.kind === "edit") {
+          try {
+            before = await invoke<string>("workspace_read_file", {
+              path: request.path,
+            });
+          } catch {
+            before = "";
+          }
+        }
+        const { added, removed } = countLineChanges(before, request.content);
         await invoke("workspace_write_file", {
           path: request.path,
           content: request.content,
         });
-        return { ok: true, summary: `Wrote ${request.path}` };
+        return {
+          ok: true,
+          summary: `Wrote ${request.path}`,
+          linesAdded: added,
+          linesRemoved: removed,
+        };
       }
       case "delete": {
         await invoke("workspace_delete_file", { path: request.path });

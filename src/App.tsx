@@ -17,6 +17,12 @@ import { generateChatTitle } from "./chatTitle";
 import { assertModelReady, resolveApiModel } from "./modelApi";
 import { DEFAULT_MODEL_ID, getModel, isModelId, type ModelId } from "./models";
 import {
+  pendingAttachmentsFromFiles,
+  pickComposerAttachments,
+  stagePendingAttachments,
+  type PendingComposerAttachment,
+} from "./chatAttachments";
+import {
   type Chat,
   archiveAssistantCommandApproval,
   archiveAssistantTool,
@@ -42,6 +48,7 @@ import {
   syncWorkspaceRoot,
 } from "./workspaceLocation";
 import { SidebarChatRow } from "./SidebarChatRow";
+import { ShopView } from "./ShopView";
 import { ChatSidebar } from "./ChatSidebar";
 import { ProfileCard } from "./ProfileCard";
 import { SettingsView, type SettingsTabId } from "./SettingsView";
@@ -52,6 +59,8 @@ import { useTerminals } from "./useTerminals";
 import { recordChatUsage } from "./usageLedger";
 import { DebugLogPanel } from "./DebugLogPanel";
 import { debugLog } from "./debugLog";
+import { registerChatAgentBridge } from "./chatAgentBridge";
+import { registerTerminalUiBridge } from "./terminalUiBridge";
 import "./App.css";
 
 type SidebarTab = "chat" | "shop";
@@ -61,6 +70,9 @@ const CROSSFADE = { duration: 0.22, ease: "easeInOut" as const };
 export default function App() {
   const appearance = useAppearanceSettings();
   const [message, setMessage] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState<
+    PendingComposerAttachment[]
+  >([]);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("chat");
   const [modelId, setModelId] = useState<ModelId>(DEFAULT_MODEL_ID);
   const [chats, setChats] = useState<Chat[]>(() => loadChatWorkspace().chats);
@@ -79,7 +91,12 @@ export default function App() {
   const [streamingTextPartId, setStreamingTextPartId] = useState<string | null>(
     null,
   );
+  const [runningChatId, setRunningChatId] = useState<string | null>(null);
   const inferenceAbortRef = useRef<AbortController | null>(null);
+  const chatsRef = useRef(chats);
+  const activeChatIdRef = useRef(activeChatId);
+  chatsRef.current = chats;
+  activeChatIdRef.current = activeChatId;
   const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
   const [showPerf, setShowPerf] = useState(false);
   const [showDebugLog, setShowDebugLog] = useState(false);
@@ -89,9 +106,10 @@ export default function App() {
 
   const showChatSidebar = settingsTab === null && sidebarTab === "chat";
   const terminals = useTerminals();
+  const terminalsRef = useRef(terminals);
+  terminalsRef.current = terminals;
   const hasTerminals = terminals.terminals.length > 0;
   const showTerminalDock = !settingsTab && hasTerminals && terminals.panelOpen;
-  const showTerminalPeek = !settingsTab && hasTerminals && !terminals.panelOpen;
 
   const openSettings = (tab: SettingsTabId) => {
     setSettingsTab(tab);
@@ -241,6 +259,33 @@ export default function App() {
     );
   }, []);
 
+  registerTerminalUiBridge({
+    focusTerminal: (id) => {
+      terminalsRef.current.setActiveId(id);
+      terminalsRef.current.openPanel();
+      void terminalsRef.current.refresh();
+    },
+  });
+
+  registerChatAgentBridge({
+    listChats: () => chatsRef.current,
+    getActiveChatId: () => activeChatIdRef.current,
+    renameChat: (id, title) => {
+      setChats((prev) =>
+        prev.map((c) => (c.id === id ? { ...c, title } : c)),
+      );
+    },
+    deleteChat: (id) => {
+      setChats((prev) => prev.filter((c) => c.id !== id));
+      if (activeChatIdRef.current === id) {
+        inferenceAbortRef.current?.abort();
+        setStreamingTextPartId(null);
+        setActiveChatId(null);
+        setMessage("");
+      }
+    },
+  });
+
   const handleWorkspacePathPick = useCallback(async () => {
     const picked = await pickWorkspaceDirectory();
     if (!picked) return;
@@ -380,6 +425,7 @@ export default function App() {
       nested={nested}
       title={chat.title}
       active={chat.id === activeChatId}
+      busy={chat.id === runningChatId}
       projects={projects}
       archived={Boolean(chat.archived)}
       inProject={Boolean(chat.projectId)}
@@ -447,10 +493,26 @@ export default function App() {
     [],
   );
 
-  const sendMessage = (overrideText?: string) => {
+  const sendMessage = async (overrideText?: string) => {
     const text = (overrideText ?? message).trim();
-    if (!text) return;
-    recordChatUsage(modelId, text);
+    if (!text && pendingAttachments.length === 0) return;
+
+    const pendingSnapshot = [...pendingAttachments];
+    let attachments: Awaited<ReturnType<typeof stagePendingAttachments>> | undefined;
+    if (pendingSnapshot.length > 0) {
+      try {
+        attachments = await stagePendingAttachments(pendingSnapshot);
+        setPendingAttachments([]);
+      } catch (err) {
+        const errText = err instanceof Error ? err.message : String(err);
+        window.alert(`Could not stage attachments: ${errText}`);
+        return;
+      }
+    }
+
+    const usageText =
+      text || pendingSnapshot.map((p) => p.name).join(", ") || "attachments";
+    recordChatUsage(modelId, usageText);
     inferenceAbortRef.current?.abort();
     inferenceAbortRef.current = new AbortController();
     setStreamingTextPartId(null);
@@ -458,7 +520,8 @@ export default function App() {
     const userMsg = {
       id: newMessageId(),
       role: "user" as const,
-      content: text,
+      content: text || "(see attachments)",
+      attachments,
     };
     const assistantId = newMessageId();
     const assistantMsg = {
@@ -476,7 +539,7 @@ export default function App() {
       setChats((prev) => [
         {
           id: chatId,
-          title: chatTitleFromText(text),
+          title: chatTitleFromText(usageText),
           messages: threadMsgs,
           createdAt: Date.now(),
           projectId: sessionProjectId,
@@ -546,6 +609,7 @@ export default function App() {
       return;
     }
 
+    setRunningChatId(chatId);
     void runAssistantTurn({
       chatId,
       assistantId,
@@ -554,6 +618,8 @@ export default function App() {
       setChats,
       setStreamingTextPartId,
       signal: inferenceAbortRef.current.signal,
+    }).finally(() => {
+      setRunningChatId((current) => (current === chatId ? null : current));
     });
 
     if (isNewChat && model.provider === "deepseek") {
@@ -563,7 +629,7 @@ export default function App() {
         void generateChatTitle({
           apiKey,
           model: titleModel,
-          userMessage: text,
+          userMessage: usageText,
         }).then((title) => {
           setChats((prev) =>
             prev.map((c) => (c.id === chatId ? { ...c, title } : c)),
@@ -690,6 +756,17 @@ export default function App() {
                 onClose={closeSettings}
               />
             </motion.div>
+          ) : sidebarTab === "shop" ? (
+            <motion.div
+              key="shop"
+              className="main-crossfade main-crossfade--shop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={CROSSFADE}
+            >
+              <ShopView />
+            </motion.div>
           ) : (
             <motion.div
               key="chat"
@@ -719,12 +796,33 @@ export default function App() {
                     modelId={modelId}
                     onMessageChange={setMessage}
                     onModelChange={handleModelChange}
-                    onSend={() => sendMessage()}
-                    onSendUserMessage={(text) => sendMessage(text)}
+                    onSend={() => void sendMessage()}
+                    onSendUserMessage={(text) => void sendMessage(text)}
+                    pendingAttachments={pendingAttachments}
+                    onPickAttachments={() =>
+                      void pickComposerAttachments().then((picked) => {
+                        if (picked.length) {
+                          setPendingAttachments((prev) => [...prev, ...picked]);
+                        }
+                      })
+                    }
+                    onPasteAttachmentFiles={(files) =>
+                      void pendingAttachmentsFromFiles(files).then((picked) => {
+                        if (picked.length) {
+                          setPendingAttachments((prev) => [...prev, ...picked]);
+                        }
+                      })
+                    }
+                    onRemovePendingAttachment={(id) =>
+                      setPendingAttachments((prev) =>
+                        prev.filter((p) => p.id !== id),
+                      )
+                    }
                     workspacePath={workspacePath}
                     onWorkspacePathPick={() => void handleWorkspacePathPick()}
-                    showTerminalPeek={showTerminalPeek}
-                    runningTerminalCount={terminals.runningCount}
+                    openTerminalCount={
+                      settingsTab ? 0 : terminals.runningCount
+                    }
                     onOpenTerminals={terminals.openPanel}
                   />
                 </div>

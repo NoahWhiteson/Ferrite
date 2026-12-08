@@ -6,11 +6,19 @@ type Props = {
   kind: ToolActionKind;
   path: string;
   status: ToolActionStatus;
+  linesAdded?: number;
+  linesRemoved?: number;
 };
 
 export { toolActionLabel } from "./agentToolActions";
 
-export function ToolActionCard({ kind, path, status }: Props) {
+export function ToolActionCard({
+  kind,
+  path,
+  status,
+  linesAdded,
+  linesRemoved,
+}: Props) {
   return (
     <motion.div
       className="tool-action-card"
@@ -19,7 +27,13 @@ export function ToolActionCard({ kind, path, status }: Props) {
       transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
       aria-busy={status === "running"}
     >
-      <ToolActionRow kind={kind} path={path} status={status} />
+      <ToolActionRow
+        kind={kind}
+        path={path}
+        status={status}
+        linesAdded={linesAdded}
+        linesRemoved={linesRemoved}
+      />
     </motion.div>
   );
 }

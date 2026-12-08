@@ -17,6 +17,8 @@ export type AssistantToolPart = {
   path: string;
   status: ToolActionStatus;
   completedAt?: number;
+  linesAdded?: number;
+  linesRemoved?: number;
   /** Omit from Actions timeline (e.g. approval card already archived). */
   hideFromTimeline?: boolean;
 };
@@ -27,12 +29,24 @@ export type CommandApprovalStatus =
   | "declined"
   | "allow_always";
 
+export type ChatCleanupPreviewItem = {
+  chatId: string;
+  title: string;
+};
+
+export type CommandApprovalKind = "terminal" | "chat";
+
 export type AssistantCommandApprovalPart = {
   type: "command_approval";
   id: string;
   command: string;
   reason: string;
   status: CommandApprovalStatus;
+  /** Batch chat delete preview for expandable list on the card. */
+  chatCleanup?: ChatCleanupPreviewItem[];
+  approvalKind?: CommandApprovalKind;
+  /** Irreversible or high-impact (terminal, chat delete, bulk cleanup). */
+  destructive?: boolean;
 };
 
 export type AssistantFollowUpOfferPart = {
@@ -48,10 +62,21 @@ export type AssistantPart =
   | AssistantCommandApprovalPart
   | AssistantFollowUpOfferPart;
 
+export type ChatAttachment = {
+  id: string;
+  name: string;
+  relativePath: string;
+  kind: "inspect" | "reference";
+  sizeBytes: number;
+  /** Cached PDF text excerpt for thread replay */
+  textExcerpt?: string;
+};
+
 export type ChatUserMessage = {
   id: string;
   role: "user";
   content: string;
+  attachments?: ChatAttachment[];
 };
 
 export type ChatAssistantMessage = {
@@ -109,6 +134,7 @@ export function markAssistantToolDone(
   messages: ChatMessage[],
   assistantId: string,
   partId: string,
+  lineStats?: { linesAdded?: number; linesRemoved?: number },
 ): ChatMessage[] {
   return messages.map((m) => {
     if (m.role !== "assistant" || m.id !== assistantId) return m;
@@ -116,7 +142,17 @@ export function markAssistantToolDone(
       ...m,
       parts: m.parts.map((p) =>
         p.type === "tool" && p.id === partId
-          ? { ...p, status: "done", completedAt: Date.now() }
+          ? {
+              ...p,
+              status: "done",
+              completedAt: Date.now(),
+              ...(lineStats?.linesAdded !== undefined
+                ? { linesAdded: lineStats.linesAdded }
+                : {}),
+              ...(lineStats?.linesRemoved !== undefined
+                ? { linesRemoved: lineStats.linesRemoved }
+                : {}),
+            }
           : p,
       ),
     };

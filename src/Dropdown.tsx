@@ -12,7 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 
-export type DropdownPlacement = "top" | "bottom";
+export type DropdownPlacement = "top" | "bottom" | "right";
 export type DropdownAlign = "start" | "end";
 
 export type DropdownTriggerProps = {
@@ -80,20 +80,29 @@ export function Dropdown({
 
     const rect = anchor.getBoundingClientRect();
     const menuRect = menu.getBoundingClientRect();
+    const menuW = menuRect.width || menu.offsetWidth;
+    const menuH = menuRect.height || menu.offsetHeight;
     const gap = 8;
     const pad = 8;
 
-    let top =
-      placement === "bottom"
-        ? rect.bottom + gap
-        : rect.top - menuRect.height - gap;
+    let top: number;
+    let left: number;
 
-    let left = align === "end" ? rect.right - menuRect.width : rect.left;
+    if (placement === "right") {
+      left = rect.right + gap;
+      top = rect.top + (rect.height - menuH) / 2;
+    } else if (placement === "bottom") {
+      top = rect.bottom + gap;
+      left = align === "end" ? rect.right - menuW : rect.left;
+    } else {
+      top = rect.top - menuH - gap;
+      left = align === "end" ? rect.right - menuW : rect.left;
+    }
 
-    left = Math.max(pad, Math.min(left, window.innerWidth - menuRect.width - pad));
-    top = Math.max(pad, Math.min(top, window.innerHeight - menuRect.height - pad));
+    left = Math.max(pad, Math.min(left, window.innerWidth - menuW - pad));
+    top = Math.max(pad, Math.min(top, window.innerHeight - menuH - pad));
 
-    const style: CSSProperties = { top, left };
+    const style: CSSProperties = { top, left, bottom: "auto", right: "auto" };
     if (portalMatchAnchorWidth) style.width = rect.width;
     setPortalStyle(style);
   }, [align, placement, portalMatchAnchorWidth]);
@@ -111,7 +120,10 @@ export function Dropdown({
   useLayoutEffect(() => {
     if (!open || !portal) return;
     updatePortalPosition();
-    const raf = window.requestAnimationFrame(updatePortalPosition);
+    const raf = window.requestAnimationFrame(() => {
+      updatePortalPosition();
+      window.requestAnimationFrame(updatePortalPosition);
+    });
     window.addEventListener("resize", updatePortalPosition);
     window.addEventListener("scroll", updatePortalPosition, true);
     return () => {

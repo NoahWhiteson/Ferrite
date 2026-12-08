@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import {
   LANGUAGE_OPTIONS,
   REGION_OPTIONS,
+  TOOL_ROUND_LIMIT_OPTIONS,
   loadGeneralSettings,
   saveGeneralSettings,
   type GeneralSettings,
@@ -61,6 +62,21 @@ export function SettingsGeneralPanel() {
             value={settings.region}
             options={REGION_OPTIONS}
             onChange={(region) => patch({ region })}
+          />
+        </SettingRow>
+      </section>
+
+      <section className="settings-section">
+        <h3 className="settings-section__label">Assistant</h3>
+        <SettingRow
+          title="Tool round cap"
+          description="Max model ↔ tool cycles per message before the turn stops."
+        >
+          <SettingsSelect
+            ariaLabel="Tool round cap"
+            value={settings.maxToolRounds}
+            options={TOOL_ROUND_LIMIT_OPTIONS}
+            onChange={(maxToolRounds) => patch({ maxToolRounds })}
           />
         </SettingRow>
       </section>

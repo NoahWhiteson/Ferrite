@@ -1,15 +1,25 @@
 import { HugeiconsIcon } from "@hugeicons/react";
 import { toolActionIcon, toolActionLabel } from "./agentToolActions";
 import type { ToolActionKind, ToolActionStatus } from "./chatStore";
+import { ToolLineDiff, showsLineDiff } from "./ToolLineDiff";
 
 type Props = {
   kind: ToolActionKind;
   path: string;
   status: ToolActionStatus;
   compact?: boolean;
+  linesAdded?: number;
+  linesRemoved?: number;
 };
 
-export function ToolActionRow({ kind, path, status, compact }: Props) {
+export function ToolActionRow({
+  kind,
+  path,
+  status,
+  compact,
+  linesAdded,
+  linesRemoved,
+}: Props) {
   const busy = status === "running";
   const label = toolActionLabel(kind, path);
 
@@ -26,6 +36,9 @@ export function ToolActionRow({ kind, path, status, compact }: Props) {
           className="tool-action-row__icon"
         />
         <span className="tool-action-row__label">{label}</span>
+        {!busy && showsLineDiff(kind, linesAdded, linesRemoved) ? (
+          <ToolLineDiff linesAdded={linesAdded} linesRemoved={linesRemoved} />
+        ) : null}
       </span>
       <span className="tool-action-row__status" aria-hidden>
         {busy ? (

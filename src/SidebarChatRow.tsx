@@ -14,6 +14,8 @@ import type { Project } from "./chatWorkspace";
 type Props = {
   title: string;
   active: boolean;
+  /** Assistant turn in progress for this chat */
+  busy?: boolean;
   projects: Project[];
   archived: boolean;
   inProject: boolean;
@@ -29,6 +31,7 @@ type Props = {
 export function SidebarChatRow({
   title,
   active,
+  busy = false,
   projects,
   archived,
   inProject,
@@ -47,7 +50,14 @@ export function SidebarChatRow({
         className={`sidebar-chat-item${active ? " sidebar-chat-item--active" : ""}${nested ? " sidebar-chat-item--nested" : ""}`}
         onClick={onSelect}
       >
-        {title}
+        <span className="sidebar-chat-item__label">{title}</span>
+        {busy ? (
+          <span
+            className="sidebar-chat-item__spinner"
+            aria-hidden
+          />
+        ) : null}
+        {busy ? <span className="visually-hidden">Running</span> : null}
       </button>
       <DropdownMenu
         className="sidebar-chat-menu-wrap"

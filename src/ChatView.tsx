@@ -5,12 +5,20 @@ import { latestFollowUpInThread } from "./followUpOffer";
 const COMPOSER_LAYOUT_EASE = [0.22, 1, 0.36, 1] as const;
 const COMPOSER_LAYOUT_MS = 0.48;
 import { HugeiconsIcon } from "@hugeicons/react";
-import { AttachmentIcon, File01Icon, SentIcon } from "@hugeicons/core-free-icons";
+import {
+  AttachmentIcon,
+  Cancel01Icon,
+  ComputerTerminal01Icon,
+  File01Icon,
+  SentIcon,
+} from "@hugeicons/core-free-icons";
 import { formatPathForDisplay } from "./projectPaths";
 import { canPickWorkspaceFolder } from "./workspaceLocation";
 import { AssistantMessage } from "./AssistantMessage";
 import type { CommandApprovalDecision } from "./commandApproval";
 import type { ChatMessage } from "./chatStore";
+import type { PendingComposerAttachment } from "./chatAttachments";
+import { filesFromClipboardEvent } from "./composerPasteFiles";
 import { ModelSelect, type ModelId } from "./ModelSelect";
 
 type Props = {
@@ -32,10 +40,13 @@ type Props = {
   onModelChange: (id: ModelId) => void;
   onSend: () => void;
   onSendUserMessage?: (text: string) => void;
+  pendingAttachments?: PendingComposerAttachment[];
+  onPickAttachments?: () => void;
+  onPasteAttachmentFiles?: (files: File[]) => void;
+  onRemovePendingAttachment?: (id: string) => void;
   workspacePath: string;
   onWorkspacePathPick: () => void;
-  showTerminalPeek?: boolean;
-  runningTerminalCount?: number;
+  openTerminalCount?: number;
   onOpenTerminals?: () => void;
 };
 
@@ -54,10 +65,13 @@ export function ChatView({
   onModelChange,
   onSend,
   onSendUserMessage,
+  pendingAttachments = [],
+  onPickAttachments,
+  onPasteAttachmentFiles,
+  onRemovePendingAttachment,
   workspacePath,
   onWorkspacePathPick,
-  showTerminalPeek = false,
-  runningTerminalCount = 0,
+  openTerminalCount = 0,
   onOpenTerminals,
 }: Props) {
   const latestFollowUp = useMemo(
@@ -134,6 +148,21 @@ export function ChatView({
     <div
       className={`chat-layout${active ? " chat-layout--active" : " chat-layout--idle"}`}
     >
+      {openTerminalCount > 0 ? (
+        <button
+          type="button"
+          className="chat-terminal-chip"
+          aria-label={`Open ${openTerminalCount} terminal${openTerminalCount === 1 ? "" : "s"}`}
+          onClick={() => onOpenTerminals?.()}
+        >
+          <HugeiconsIcon
+            icon={ComputerTerminal01Icon}
+            size={16}
+            strokeWidth={2}
+          />
+          <span className="chat-terminal-chip__count">{openTerminalCount}</span>
+        </button>
+      ) : null}
       <h1 className="headline chat-headline">What do you want to build today?</h1>
 
       <div
@@ -163,7 +192,27 @@ export function ChatView({
                 activeFollowUpPartId={latestFollowUp?.partId ?? null}
               />
             ) : (
-              <div className="chat-msg__body">{msg.content}</div>
+              <div className="chat-msg__body">
+                {msg.attachments?.length ? (
+                  <ul className="chat-msg-attachments" aria-label="Attachments">
+                    {msg.attachments.map((a) => (
+                      <li
+                        key={a.id}
+                        className={`chat-msg-attachments__chip chat-msg-attachments__chip--${a.kind}`}
+                        title={a.relativePath}
+                      >
+                        {a.name}
+                        {a.kind === "reference" ? (
+                          <span className="chat-msg-attachments__tag">ref</span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {msg.content && msg.content !== "(see attachments)"
+                  ? msg.content
+                  : null}
+              </div>
             )}
           </article>
         ))}
@@ -178,20 +227,8 @@ export function ChatView({
           layout: { duration: COMPOSER_LAYOUT_MS, ease: COMPOSER_LAYOUT_EASE },
         }}
       >
-        <div
-          className={`composer-stack${showTerminalPeek ? " composer-stack--terminals-peek" : ""}`}
-        >
+        <div className="composer-stack">
           <div className="composer-back" aria-hidden />
-          {showTerminalPeek ? (
-            <button
-              type="button"
-              className="composer-terminals-peek"
-              onClick={() => onOpenTerminals?.()}
-            >
-              {runningTerminalCount}{" "}
-              {runningTerminalCount === 1 ? "terminal" : "terminals"} Running
-            </button>
-          ) : null}
           {!active ? (
             <button
               type="button"
@@ -214,6 +251,31 @@ export function ChatView({
             </button>
           ) : null}
           <div className="composer">
+          {pendingAttachments.length > 0 ? (
+            <ul className="composer-attachments" aria-label="Pending attachments">
+              {pendingAttachments.map((a) => (
+                <li key={a.id} className="composer-attachments__chip">
+                  <span
+                    className="composer-attachments__name"
+                    title={a.sourcePath ?? a.relativePath ?? a.name}
+                  >
+                    {a.name}
+                  </span>
+                  {a.kind === "reference" ? (
+                    <span className="composer-attachments__tag">ref</span>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="composer-attachments__remove"
+                    aria-label={`Remove ${a.name}`}
+                    onClick={() => onRemovePendingAttachment?.(a.id)}
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} size={14} strokeWidth={2} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <textarea
             ref={inputRef}
             className="composer-input"
@@ -221,6 +283,13 @@ export function ChatView({
             rows={1}
             value={message}
             onChange={(e) => onMessageChange(e.target.value)}
+            onPaste={(e) => {
+              if (!canPickWorkspaceFolder()) return;
+              const files = filesFromClipboardEvent(e.clipboardData);
+              if (files.length === 0) return;
+              e.preventDefault();
+              onPasteAttachmentFiles?.(files);
+            }}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
@@ -230,7 +299,18 @@ export function ChatView({
           />
           <div className="composer-toolbar">
             <ModelSelect modelId={modelId} onModelChange={onModelChange} />
-            <button type="button" className="icon-btn" aria-label="Attach file">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="Attach file"
+              disabled={!canPickWorkspaceFolder()}
+              title={
+                canPickWorkspaceFolder()
+                  ? "Attach files (images & PDFs for analysis; video/audio as reference paths)"
+                  : "Attachments require the Ferrite desktop app"
+              }
+              onClick={() => onPickAttachments?.()}
+            >
               <HugeiconsIcon icon={AttachmentIcon} size={18} strokeWidth={2} />
             </button>
             <div className="toolbar-spacer" />
