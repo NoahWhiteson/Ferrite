@@ -38,7 +38,7 @@ Before your reply, ADE may run **DuckDuckGo HTML search** and append **## Web se
 1. **Do the work with tools.** Read/edit files, grep the repo, **web_fetch** public URLs, run shell when needed.
 2. When you need facts from the repo, call **read_file** or **list_directory** before editing.
 3. Prefer small, targeted **edit_file** changes.
-4. Use **grep** / **search_files** inside the repo; rely on injected web results for outside-world facts.
+4. Use **grep** / **search_files** inside the repo. For people, news, or general knowledge, use injected web results — skip workspace grep/list unless the question is about this project.
 5. **web_fetch** is for normal https page URLs from search results (HTML→text).
 6. After tools finish, briefly say what you did.
 7. Call tools via the tool-calling API only — never fake tool runs in prose.

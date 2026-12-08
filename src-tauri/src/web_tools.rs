@@ -438,9 +438,75 @@ fn to_public_hits(hits: Vec<SearchHit>) -> Vec<crate::web_search::SearchHit> {
         .collect()
 }
 
+fn normalize_search_query(raw: &str) -> String {
+    let mut q = raw.trim().to_string();
+    if q.is_empty() {
+        return q;
+    }
+    let lower = q.to_ascii_lowercase();
+    const PREFIXES: &[&str] = &[
+        "who is ",
+        "who's ",
+        "what is ",
+        "what's ",
+        "when is ",
+        "where is ",
+        "why is ",
+        "how is ",
+        "tell me about ",
+        "look up ",
+        "search for ",
+    ];
+    for p in PREFIXES {
+        if lower.starts_with(p) {
+            q = q[p.len()..].trim().to_string();
+            break;
+        }
+    }
+    let lower = q.to_ascii_lowercase();
+    for suffix in [" who is", " what is", " who's", " what's"] {
+        if let Some(idx) = lower.rfind(suffix) {
+            if idx > 0 {
+                q = q[..idx].trim().to_string();
+                break;
+            }
+        }
+    }
+    q = q.trim_end_matches(|c: char| c == '?' || c == '!' || c == '.').trim().to_string();
+    if q.chars().count() > 400 {
+        q = q.chars().take(400).collect();
+    }
+    if q.is_empty() {
+        raw.trim().chars().take(400).collect()
+    } else {
+        q
+    }
+}
+
+fn hits_match_query(hits: &[crate::web_search::SearchHit], query: &str) -> bool {
+    let terms = query_terms(query);
+    if terms.is_empty() {
+        return true;
+    }
+    let blob = hits
+        .iter()
+        .map(|h| format!("{} {} {}", h.title, h.url, h.snippet).to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if terms.len() >= 2 {
+        for t in &terms {
+            if t.len() >= 3 && !blob.contains(t.as_str()) {
+                return false;
+            }
+        }
+        return true;
+    }
+    blob.contains(terms[0].as_str())
+}
+
 /// Brave API → Bing HTML → DuckDuckGo HTML POST → Wikipedia API.
 pub fn collect_search_hits(query: &str, max_results: usize) -> Result<Vec<crate::web_search::SearchHit>, String> {
-    let q = query.trim();
+    let q = normalize_search_query(query);
     if q.is_empty() {
         return Ok(vec![]);
     }
@@ -448,22 +514,27 @@ pub fn collect_search_hits(query: &str, max_results: usize) -> Result<Vec<crate:
     let client = http_client(SEARCH_TIMEOUT)?;
     let mut errors: Vec<String> = Vec::new();
 
-    if let Some(hits) = search_brave_api(&client, q, max) {
+    if let Some(hits) = search_brave_api(&client, &q, max) {
         let hits = limit_wikipedia(dedupe_hits(hits), max);
         return Ok(to_public_hits(hits));
     }
 
-    if let Some(hits) = search_bing(&client, q, max) {
-        return Ok(to_public_hits(hits));
+    if let Some(hits) = search_bing(&client, &q, max) {
+        let public = to_public_hits(hits);
+        if hits_match_query(&public, &q) {
+            return Ok(public);
+        }
+        errors.push("bing: weak relevance".into());
+    } else {
+        errors.push("bing: no parseable results".into());
     }
-    errors.push("bing: no parseable results".into());
 
-    match crate::web_search::run_web_search_max(q, max) {
+    match crate::web_search::run_web_search_max(&q, max) {
         Ok(hits) => return Ok(hits),
         Err(e) => errors.push(format!("duckduckgo: {e}")),
     }
 
-    if let Some(hits) = search_wikipedia(&client, q, max) {
+    if let Some(hits) = search_wikipedia(&client, &q, max) {
         return Ok(to_public_hits(hits));
     }
     errors.push("wikipedia: no hits".into());
@@ -664,6 +735,18 @@ mod search_tests {
     use super::*;
 
     #[test]
+    fn normalize_strips_who_is() {
+        assert_eq!(
+            normalize_search_query("who is David Whiteson?"),
+            "David Whiteson"
+        );
+        assert_eq!(
+            normalize_search_query("David Whiteson who is"),
+            "David Whiteson"
+        );
+    }
+
+    #[test]
     #[ignore = "hits live web (run: cargo test live_collect -- --ignored --nocapture)"]
     fn live_collect_search_hits_returns_results() {
         let hits =
@@ -682,5 +765,18 @@ mod search_tests {
             hits[0].title,
             hits[0].url
         );
+    }
+
+    #[test]
+    #[ignore = "hits live web"]
+    fn live_david_whiteson_query() {
+        for q in ["David Whiteson who is", "David Whiteson"] {
+            let hits = collect_search_hits(q, 6).unwrap_or_else(|e| panic!("{q}: {e}"));
+            assert!(
+                hits_match_query(&hits, "David Whiteson"),
+                "{q}: {:?}",
+                hits.iter().map(|h| &h.title).collect::<Vec<_>>()
+            );
+        }
     }
 }

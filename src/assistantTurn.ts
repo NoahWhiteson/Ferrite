@@ -1,5 +1,6 @@
 import { ADE_SYSTEM_PROMPT } from "./adeSystemPrompt";
 import { parseMentionTags } from "./mentionParse";
+import { pickSearchQuery } from "./searchQuery";
 import { shouldSearchWeb } from "./searchRouter";
 import {
   WEB_SEARCH_INSTRUCTIONS,
@@ -125,17 +126,24 @@ export async function runAssistantTurn(params: Params) {
 
     if (searchSeed) {
       let gate = { search: false, query: "" };
-      try {
-        gate = await shouldSearchWeb(apiKey, searchSeed, threadContext);
-      } catch (gateErr) {
-        debugLog("warn", "search-gate", "gate failed", gateErr);
+      const skipGate = mentionMeta.forceWeb === true;
+      if (!skipGate) {
+        try {
+          gate = await shouldSearchWeb(apiKey, searchSeed, threadContext);
+        } catch (gateErr) {
+          debugLog("warn", "search-gate", "gate failed", gateErr);
+        }
+      } else {
+        gate = { search: true, query: "" };
       }
       const doSearch = mentionMeta.forceWeb === true || gate.search;
       if (doSearch) {
-        const query =
-          mentionMeta.forceWeb && !gate.search
-            ? searchSeed.slice(0, 400)
-            : gate.query || searchSeed;
+        const query = pickSearchQuery({
+          forceWeb: mentionMeta.forceWeb,
+          userText: searchSeed,
+          gateQuery: gate.query,
+          gateSearch: gate.search,
+        });
         const webToolId = newMessageId();
         addToolPart(setChats, chatId, assistantId, {
           type: "tool",

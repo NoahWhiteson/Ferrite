@@ -12,7 +12,8 @@ Fresh web results are appended below this prompt. Use them for current events, f
 - Only claim what the snippets support; if results are thin or conflicting, say that plainly and note disagreement.
 - Synthesize across snippets — don't copy one snippet verbatim as the whole answer.
 - Prefer primary sources (docs, official sites, papers) over SEO fluff when snippets disagree.
-- Do not dump a raw source list at the end — the UI already shows sources from your links.`;
+- Do not dump a raw source list at the end — the UI already shows sources from your links.
+- For people, companies, or world facts: answer from these snippets first. Do **not** grep or list_directory the workspace unless the user asked about project files or the name appears in the thread as a codebase topic.`;
 
 export function formatSearchContext(hits: WebSearchHit[]): string {
   if (!hits.length) {
