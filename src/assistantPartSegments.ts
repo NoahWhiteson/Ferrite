@@ -1,6 +1,7 @@
 import type {
   AssistantCommandApprovalPart,
   AssistantFollowUpOfferPart,
+  AssistantPlanOfferPart,
   AssistantPart,
   AssistantToolPart,
 } from "./chatStore";
@@ -16,11 +17,17 @@ export type FollowUpOfferSegment = {
   part: AssistantFollowUpOfferPart;
 };
 
+export type PlanOfferSegment = {
+  type: "plan_offer";
+  part: AssistantPlanOfferPart;
+};
+
 export type AssistantSegment =
   | TextSegment
   | ToolsSegment
   | ApprovalSegment
-  | FollowUpOfferSegment;
+  | FollowUpOfferSegment
+  | PlanOfferSegment;
 
 /** Merge back-to-back tool parts so the UI can collapse them as one block. */
 export function segmentAssistantParts(parts: AssistantPart[]): AssistantSegment[] {
@@ -42,6 +49,11 @@ export function segmentAssistantParts(parts: AssistantPart[]): AssistantSegment[
     } else if (part.type === "follow_up_offer") {
       flushTools();
       segments.push({ type: "follow_up_offer", part });
+    } else if (part.type === "plan_offer") {
+      flushTools();
+      segments.push({ type: "plan_offer", part });
+    } else if (part.type === "plan") {
+      /* Rendered in the plan side panel only */
     } else if (part.type === "text") {
       flushTools();
       if (part.content.trim()) {

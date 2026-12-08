@@ -1,5 +1,5 @@
 [package]
-name = "ade"
+name = "ferrite"
 version = "0.1.0"
 description = "Ferrite"
 authors = ["noahw"]
@@ -11,7 +11,7 @@ edition = "2021"
 # The `_lib` suffix may seem redundant but it is necessary
 # to make the lib name unique and wouldn't conflict with the bin name.
 # This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
-name = "ade_lib"
+name = "ferrite_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -23,13 +23,14 @@ tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "blocking", "gzip", "brotli", "deflate"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "blocking", "gzip", "brotli", "deflate", "stream"] }
 regex = "1"
 url = "2"
 urlencoding = "2"
 base64 = "0.22"
 portable-pty = "0.9"
 uuid = { version = "1", features = ["v4"] }
+futures-util = "0.3"
 pdf-extract = "0.7"
 glob = "0.3"
 similar = "2"

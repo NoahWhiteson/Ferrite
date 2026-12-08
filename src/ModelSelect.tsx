@@ -10,6 +10,7 @@ import {
   resolveVisibleModelId,
   visibleModelCount,
 } from "./modelVisibility";
+import { modelLabelForPicker } from "./codexModels";
 import { getModel, type ModelDef, type ModelId } from "./models";
 import { useModelVisibility } from "./useModelVisibility";
 
@@ -87,7 +88,9 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
             onClick={toggle}
           >
             <ModelIcon provider={selected.provider} />
-            <span className="model-select-label">{selected.label}</span>
+            <span className="model-select-label">
+              {modelLabelForPicker(selected.id)}
+            </span>
             <span className="model-select-points">{selected.points} pts</span>
             <span
               className={`model-select-chevron${isOpen ? " model-select-chevron--open" : ""}`}
@@ -140,7 +143,7 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
                   <span className="model-select-option-leading">
                     <ModelIcon provider={model.provider} />
                     <span className="model-select-option-name">
-                      {model.label}
+                      {modelLabelForPicker(model.id)}
                     </span>
                   </span>
                   <span className="model-select-points">{model.points} pts</span>

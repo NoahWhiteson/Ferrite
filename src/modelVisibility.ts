@@ -1,3 +1,7 @@
+import {
+  filterModelsForCodexSubscription,
+  subscribeCodexModelCatalog,
+} from "./codexModels";
 import { ALL_MODELS, type ModelDef, type ModelId } from "./models";
 
 const STORAGE_KEY = "ade-model-visibility";
@@ -55,7 +59,9 @@ export function isModelVisible(id: ModelId): boolean {
 }
 
 export function getVisibleModels(): ModelDef[] {
-  return ALL_MODELS.filter((m) => cachedVisibleSet.has(m.id));
+  return filterModelsForCodexSubscription(
+    ALL_MODELS.filter((m) => cachedVisibleSet.has(m.id)),
+  );
 }
 
 export function visibleModelCount(): number {
@@ -82,6 +88,11 @@ export function setModelVisible(id: ModelId, visible: boolean) {
 }
 
 export function resolveVisibleModelId(id: ModelId): ModelId {
-  if (cachedVisibleSet.has(id)) return id;
-  return ALL_MODELS.find((m) => cachedVisibleSet.has(m.id))?.id ?? ALL_MODELS[0].id;
+  const visible = getVisibleModels();
+  if (visible.some((m) => m.id === id)) return id;
+  return visible[0]?.id ?? ALL_MODELS[0].id;
 }
+
+subscribeCodexModelCatalog(() => {
+  notify();
+});

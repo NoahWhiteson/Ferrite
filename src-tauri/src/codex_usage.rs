@@ -37,13 +37,13 @@ fn chatgpt_account_id_from_token(access_token: &str) -> Option<String> {
         .map(String::from)
 }
 
-struct ResolvedAuth {
-    access_token: String,
-    account_id: String,
+pub(crate) struct ResolvedAuth {
+    pub(crate) access_token: String,
+    pub(crate) account_id: String,
     source: &'static str,
 }
 
-fn resolve_auth(
+pub(crate) fn resolve_auth(
     access_token: Option<String>,
     account_id: Option<String>,
 ) -> Result<ResolvedAuth, String> {

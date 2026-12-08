@@ -2,34 +2,19 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { Add01Icon } from "@hugeicons/core-free-icons";
 import type { ReactNode } from "react";
 import type { Chat } from "./chatStore";
-import type { Project } from "./chatWorkspace";
-import { SidebarProjectBlock } from "./SidebarProjectBlock";
-
 type Props = {
   onNewChat: () => void;
-  projects: Project[];
   chats: Chat[];
-  expandedProjectIds: Set<string>;
   showArchivedChats: boolean;
   onToggleArchived: () => void;
-  onToggleProjectExpand: (projectId: string) => void;
-  onNewProject: () => void;
-  onEditProject: (projectId: string) => void;
-  onDeleteProject: (projectId: string) => void;
   renderChatRow: (chat: Chat, nested: boolean) => ReactNode;
 };
 
 export function ChatSidebar({
   onNewChat,
-  projects,
   chats,
-  expandedProjectIds,
   showArchivedChats,
   onToggleArchived,
-  onToggleProjectExpand,
-  onNewProject,
-  onEditProject,
-  onDeleteProject,
   renderChatRow,
 }: Props) {
   const loose = chats.filter((c) => !c.projectId && !c.archived);
@@ -49,42 +34,6 @@ export function ChatSidebar({
         New chat
       </button>
       <div className="chat-sidebar__scroll">
-        <section className="sidebar-section">
-          <div className="sidebar-section__head">
-            <h2 className="sidebar-label">Projects</h2>
-            <button
-              type="button"
-              className="sidebar-section__action"
-              aria-label="New project"
-              onClick={onNewProject}
-            >
-              +
-            </button>
-          </div>
-          {projects.length === 0 ? (
-            <p className="sidebar-empty">You have no projects</p>
-          ) : (
-            projects.map((project) => {
-              const projectChats = chats.filter(
-                (c) => c.projectId === project.id && !c.archived,
-              );
-              return (
-                <SidebarProjectBlock
-                  key={project.id}
-                  project={project}
-                  projectChats={projectChats}
-                  expanded={expandedProjectIds.has(project.id)}
-                  searchActive={false}
-                  onToggleExpand={() => onToggleProjectExpand(project.id)}
-                  onEditProject={() => onEditProject(project.id)}
-                  onDeleteProject={() => onDeleteProject(project.id)}
-                  renderChatRow={renderChatRow}
-                />
-              );
-            })
-          )}
-        </section>
-
         <section className="sidebar-section">
           <h2 className="sidebar-label">Chats</h2>
           {loose.length === 0 ? (

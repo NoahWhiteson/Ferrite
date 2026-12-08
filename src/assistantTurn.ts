@@ -30,8 +30,11 @@ import {
   appendAssistantPart,
   markAssistantToolDone,
   newMessageId,
+  removeAssistantTextPart,
   updateAssistantTextPart,
   updateCommandApprovalPart,
+  updatePlanOfferPart,
+  upsertAssistantPlanPart,
   type AssistantToolPart,
   type Chat,
   type ChatMessage,
@@ -40,15 +43,29 @@ import {
   type CommandApprovalStatus,
 } from "./chatStore";
 import { streamDeepseekChat } from "./deepseekStream";
+import { streamOpenAiChat } from "./openaiStream";
+import { streamOpenAiCodexChat } from "./openaiCodexStream";
 import {
-  assertModelReady,
-  resolveApiModel,
+  chatModelForAuth,
+  resolveChatCompletionAuth,
+  searchGateApiModel,
   type ApiChatMessage,
   type ApiToolCall,
 } from "./modelApi";
 import { parseOfferFollowUpTool } from "./parseOfferFollowUpTool";
+import {
+  parseOfferPlanTool,
+  parsePartialWritePlanTool,
+  parseWritePlanTool,
+  type ParsedWritePlan,
+} from "./parsePlanTools";
+import type { StreamToolCallAccum } from "./chatCompletionsStream";
+import { persistPlanMarkdown, PLAN_FILE_RELATIVE } from "./planFile";
+import { isPlanWriteUnlocked } from "./planParts";
+import { waitForPlanOffer } from "./planOffer";
 import { openAiToolsForAde } from "./openaiToolSchemas";
 import { getMaxToolRoundsCap } from "./settingsGeneral";
+import { recordUsageOutput } from "./usageLedger";
 import { getSkillIdForToolName } from "./skillCatalog";
 import { formatSkillsSystemHint } from "./skillStore";
 
@@ -62,6 +79,10 @@ type Params = {
   setChats: SetChats;
   setStreamingTextPartId: (id: string | null) => void;
   signal?: AbortSignal;
+  /** Fires once the model is streaming or a tool is executing (not during auth/search-gate). */
+  onInferenceActive?: () => void;
+  /** Opens the plan side panel when write_plan runs. */
+  onPlanPanelOpen?: () => void;
 };
 
 function addToolPart(
@@ -87,10 +108,29 @@ export async function runAssistantTurn(params: Params) {
     params;
 
   const thread = params.getMessages();
+  let inferenceActiveSent = false;
+  const markInferenceActive = () => {
+    if (inferenceActiveSent) return;
+    inferenceActiveSent = true;
+    params.onInferenceActive?.();
+  };
+
+  let sessionOutputText = "";
+  const noteAssistantOutput = (chunk: string) => {
+    const t = chunk.trim();
+    if (!t) return;
+    sessionOutputText = sessionOutputText
+      ? `${sessionOutputText}\n\n${t}`
+      : t;
+  };
+  const flushUsageOutput = () => {
+    if (params.signal?.aborted) return;
+    recordUsageOutput(modelId, sessionOutputText);
+  };
 
   try {
-    const { apiKey } = assertModelReady(modelId);
-    const model = resolveApiModel(modelId);
+    const chatAuth = await resolveChatCompletionAuth(modelId);
+    const model = chatModelForAuth(modelId, chatAuth);
     const tools = openAiToolsForAde();
 
     const lastUser = [...thread].reverse().find((m) => m.role === "user");
@@ -106,7 +146,12 @@ export async function runAssistantTurn(params: Params) {
       const skipGate = mentionMeta.forceWeb === true;
       if (!skipGate) {
         try {
-          gate = await shouldSearchWeb(apiKey, searchSeed, threadContext);
+          gate = await shouldSearchWeb(
+            chatAuth,
+            searchGateApiModel(modelId, chatAuth),
+            searchSeed,
+            threadContext,
+          );
         } catch (gateErr) {
           debugLog("warn", "search-gate", "gate failed", gateErr);
         }
@@ -122,6 +167,7 @@ export async function runAssistantTurn(params: Params) {
           gateSearch: gate.search,
         });
         const webToolId = newMessageId();
+        markInferenceActive();
         addToolPart(setChats, chatId, assistantId, {
           type: "tool",
           id: webToolId,
@@ -180,7 +226,47 @@ export async function runAssistantTurn(params: Params) {
           : undefined,
     });
     let turnTextPartId: string | null = null;
-    let committedText = "";
+    const loadedSkillIds = new Set<string>();
+    let exploreOnlyRounds = 0;
+
+    const EXPLORATION_TOOL_NAMES = new Set([
+      "web_fetch",
+      "list_directory",
+      "read_file",
+      "search_files",
+      "grep",
+      "glob_files",
+      "list_skills",
+      "get_workspace_info",
+      "git_status",
+      "git_diff",
+      "read_chat",
+      "list_chats",
+      "search_chats",
+      "read_terminal",
+      "diff_file",
+    ]);
+
+    const clearInterimAssistantText = () => {
+      if (!turnTextPartId) return;
+      const partId = turnTextPartId;
+      turnTextPartId = null;
+      setStreamingTextPartId(null);
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: removeAssistantTextPart(
+                  c.messages,
+                  assistantId,
+                  partId,
+                ),
+              }
+            : c,
+        ),
+      );
+    };
 
     const pushTurnText = (fullText: string) => {
       if (!fullText) return;
@@ -222,38 +308,108 @@ export async function runAssistantTurn(params: Params) {
       );
     };
 
+    let planPartId: string | null = null;
+    let planWriteApproved = isPlanWriteUnlocked(params.getMessages());
+
+    const pushPlanDraft = (draft: ParsedWritePlan) => {
+      if (!planWriteApproved) return;
+      if (!planPartId) planPartId = newMessageId();
+      if (draft.markdown.trim()) {
+        void persistPlanMarkdown(draft.markdown, draft.title);
+      }
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: upsertAssistantPlanPart(
+                  c.messages,
+                  assistantId,
+                  planPartId!,
+                  {
+                    title: draft.title,
+                    emoji: draft.emoji,
+                    markdown: draft.markdown,
+                    status: draft.complete ? "ready" : "writing",
+                  },
+                ),
+              }
+            : c,
+        ),
+      );
+      params.onPlanPanelOpen?.();
+    };
+
+    const onWritePlanStreamArgs = (argsJson: string) => {
+      if (!planWriteApproved) return;
+      const partial = parsePartialWritePlanTool(argsJson);
+      if (partial) pushPlanDraft(partial);
+    };
+
+    const onToolCallsUpdate = (calls: StreamToolCallAccum[]) => {
+      for (const tc of calls) {
+        if (tc.name === "write_plan") onWritePlanStreamArgs(tc.arguments);
+      }
+    };
+
     const toolRoundCap = getMaxToolRoundsCap();
     for (let round = 0; toolRoundCap === null || round < toolRoundCap; round += 1) {
       if (params.signal?.aborted) return;
 
+      planWriteApproved = isPlanWriteUnlocked(params.getMessages());
+
+      markInferenceActive();
+
       let roundText = "";
 
-      const streamResult = await streamDeepseekChat({
-        apiKey,
-        model,
-        messages: apiMessages,
-        tools,
-        signal: params.signal,
-        onTextDelta: (delta) => {
-          roundText += delta;
-          const fullText =
-            committedText && roundText
-              ? `${committedText}\n\n${roundText}`
-              : `${committedText}${roundText}`;
-          pushTurnText(fullText);
-        },
-      });
+      const onTextDelta = (delta: string) => {
+        if (params.signal?.aborted) return;
+        roundText += delta;
+        pushTurnText(roundText);
+      };
+
+      const streamResult =
+        chatAuth.transport === "codex_subscription"
+          ? await streamOpenAiCodexChat({
+              accessToken: chatAuth.accessToken,
+              accountId: chatAuth.accountId,
+              model,
+              messages: apiMessages,
+              tools,
+              signal: params.signal,
+              onTextDelta,
+              onWritePlanToolDelta: onWritePlanStreamArgs,
+            })
+          : chatAuth.provider === "openai"
+            ? await streamOpenAiChat({
+                headers: chatAuth.headers,
+                model,
+                messages: apiMessages,
+                tools,
+                signal: params.signal,
+                onTextDelta,
+                onToolCallsUpdate,
+              })
+            : await streamDeepseekChat({
+                apiKey:
+                  chatAuth.headers.Authorization?.replace(/^Bearer\s+/i, "") ??
+                  "",
+                model,
+                messages: apiMessages,
+                tools,
+                signal: params.signal,
+                onTextDelta,
+                onToolCallsUpdate,
+              });
+
+      if (params.signal?.aborted) {
+        clearInterimAssistantText();
+        return;
+      }
 
       setStreamingTextPartId(null);
 
       const roundContent = roundText || streamResult.content || "";
-      if (roundContent.trim()) {
-        committedText =
-          committedText && roundContent
-            ? `${committedText}\n\n${roundContent}`
-            : committedText || roundContent;
-        pushTurnText(committedText);
-      }
 
       const assistantApi: ApiChatMessage = {
         role: "assistant",
@@ -261,11 +417,20 @@ export async function runAssistantTurn(params: Params) {
       };
 
       if (streamResult.toolCalls.length === 0) {
-        if (!turnTextPartId && streamResult.content?.trim()) {
+        const finalText = roundContent.trim();
+        if (finalText) {
+          pushTurnText(finalText);
+          noteAssistantOutput(finalText);
+        } else if (!turnTextPartId && streamResult.content?.trim()) {
           pushTurnText(streamResult.content);
+          noteAssistantOutput(streamResult.content);
         }
+        setStreamingTextPartId(null);
         return;
       }
+
+      noteAssistantOutput(roundContent);
+      clearInterimAssistantText();
 
       const apiToolCalls: ApiToolCall[] = streamResult.toolCalls.map((t) => ({
         id: t.id || `call_${newMessageId()}`,
@@ -279,6 +444,119 @@ export async function runAssistantTurn(params: Params) {
 
       for (const call of apiToolCalls) {
         if (params.signal?.aborted) return;
+
+        if (call.function.name === "offer_plan") {
+          const parsed = parseOfferPlanTool(call.function.arguments);
+          if (!parsed) {
+            apiMessages = [
+              ...apiMessages,
+              {
+                role: "tool",
+                tool_call_id: call.id,
+                content: "Error: offer_plan requires a non-empty topic.",
+              },
+            ];
+            continue;
+          }
+          const offerId = newMessageId();
+          const decisionPromise = waitForPlanOffer(offerId);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: appendAssistantPart(c.messages, assistantId, {
+                      type: "plan_offer",
+                      id: offerId,
+                      topic: parsed.topic,
+                      reason: parsed.reason,
+                      status: "pending",
+                    }),
+                  }
+                : c,
+            ),
+          );
+          const decision = await decisionPromise;
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: updatePlanOfferPart(
+                      c.messages,
+                      assistantId,
+                      offerId,
+                      decision === "accept" ? "accepted" : "declined",
+                    ),
+                  }
+                : c,
+            ),
+          );
+          if (decision === "accept") {
+            planWriteApproved = true;
+            pushPlanDraft({
+              title: parsed.topic,
+              emoji: "📋",
+              markdown: "",
+              complete: false,
+            });
+          }
+          apiMessages = [
+            ...apiMessages,
+            {
+              role: "tool",
+              tool_call_id: call.id,
+              content:
+                decision === "accept"
+                  ? `User accepted. Call write_plan with a detailed markdown plan for: ${parsed.topic}`
+                  : "User declined generating a plan for now.",
+            },
+          ];
+          continue;
+        }
+
+        if (call.function.name === "write_plan") {
+          if (!planWriteApproved) {
+            apiMessages = [
+              ...apiMessages,
+              {
+                role: "tool",
+                tool_call_id: call.id,
+                content:
+                  "Error: call offer_plan first and wait until the user accepts the plan card (Generate plan). write_plan is blocked until then.",
+              },
+            ];
+            continue;
+          }
+          const parsed = parseWritePlanTool(call.function.arguments);
+          if (!parsed) {
+            apiMessages = [
+              ...apiMessages,
+              {
+                role: "tool",
+                tool_call_id: call.id,
+                content:
+                  "Error: write_plan requires title and markdown string.",
+              },
+            ];
+            continue;
+          }
+          pushPlanDraft(parsed);
+          const savedNote = parsed.markdown.trim()
+            ? ` Also saved to ${PLAN_FILE_RELATIVE} in this chat folder.`
+            : "";
+          apiMessages = [
+            ...apiMessages,
+            {
+              role: "tool",
+              tool_call_id: call.id,
+              content: parsed.complete
+                ? `Plan saved in the Plan panel.${savedNote} Wait for the user to press Build It! before large implementation.`
+                : `Plan panel updated.${savedNote} Call write_plan again with more content or complete:true when finished.`,
+            },
+          ];
+          continue;
+        }
 
         if (call.function.name === "offer_follow_up") {
           const offer = parseOfferFollowUpTool(call.function.arguments);
@@ -628,11 +906,21 @@ export async function runAssistantTurn(params: Params) {
         });
 
         if (result === undefined) {
-          const ran = await runAgentToolByName(
-            call.function.name,
-            call.function.arguments,
-          );
-          result = ran.result;
+          const skillId = getSkillIdForToolName(call.function.name);
+          if (skillId && loadedSkillIds.has(skillId)) {
+            result = {
+              ok: true,
+              summary:
+                "Skill already loaded this turn. Use those instructions — do not call this skill tool again.",
+            };
+          } else {
+            const ran = await runAgentToolByName(
+              call.function.name,
+              call.function.arguments,
+            );
+            result = ran.result;
+            if (skillId && result.ok) loadedSkillIds.add(skillId);
+          }
         }
 
         const payload = result.ok
@@ -676,6 +964,27 @@ export async function runAssistantTurn(params: Params) {
       }
 
       if (!roundHadWorkspaceTools) return;
+
+      const roundToolNames = apiToolCalls.map((t) => t.function.name);
+      const exploreOnly = roundToolNames.every((n) =>
+        EXPLORATION_TOOL_NAMES.has(n),
+      );
+      if (exploreOnly) {
+        exploreOnlyRounds += 1;
+      } else {
+        exploreOnlyRounds = 0;
+      }
+      if (exploreOnlyRounds >= 4) {
+        apiMessages = [
+          ...apiMessages,
+          {
+            role: "system",
+            content:
+              "You have done several read-only / fetch rounds. Stop listing and fetching. Implement with edit_file or create_file, or give the user a concise answer with what you have.",
+          },
+        ];
+        exploreOnlyRounds = 0;
+      }
     }
 
     appendErrorPart(
@@ -688,9 +997,13 @@ export async function runAssistantTurn(params: Params) {
     );
   } catch (err) {
     setStreamingTextPartId(null);
+    if (params.signal?.aborted) return;
     const message = err instanceof Error ? err.message : String(err);
+    if (message === "Cancelled" || message.includes("aborted")) return;
     debugLog("error", "assistant", "turn failed", message);
     appendErrorPart(setChats, chatId, assistantId, message);
+  } finally {
+    flushUsageOutput();
   }
 }
 

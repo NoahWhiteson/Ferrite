@@ -94,11 +94,116 @@ export function recordChatUsage(
   persistEvents([...loadEvents(), event]);
 }
 
+const USAGE_OUTPUT_MATCH_MS = 20 * 60_000;
+
+/** Attach estimated assistant output tokens to the send event for this turn. */
+export function recordUsageOutput(modelId: ModelId, outputText: string) {
+  const out = estimateInputTokens(outputText);
+  if (out <= 0) return;
+  const events = loadEvents();
+  const now = Date.now();
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.modelId === modelId && now - e.ts < USAGE_OUTPUT_MATCH_MS) {
+      const next = [...events];
+      next[i] = { ...e, outputTokens: out };
+      persistEvents(next);
+      return;
+    }
+  }
+}
+
+export type ModelUsageRow = {
+  modelId: ModelId;
+  label: string;
+  provider: ProviderId;
+  totals: UsageTotals;
+  estimatedUsd: number;
+};
+
+export type DailyUsageBucket = {
+  dayStart: number;
+  label: string;
+  totalTokens: number;
+  requests: number;
+};
+
+/** Relative pricing from model points — not provider billing. */
+const EST_USD_PER_M_TOKENS_AT_ONE_POINT = 0.35;
+
+export function estimateEventCostUsd(e: UsageEvent): number {
+  const points = getModel(e.modelId).points;
+  const weighted =
+    e.inputTokens * 0.55 + e.outputTokens;
+  return (weighted / 1_000_000) * EST_USD_PER_M_TOKENS_AT_ONE_POINT * points;
+}
+
+export function estimateUsageCostUsd(events: UsageEvent[]): number {
+  return events.reduce((sum, e) => sum + estimateEventCostUsd(e), 0);
+}
+
+function dayStartLocal(ts: number): number {
+  const d = new Date(ts);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+export function computeDailyBuckets(
+  events: UsageEvent[],
+  dayCount = 14,
+): DailyUsageBucket[] {
+  const todayStart = dayStartLocal(Date.now());
+  const buckets: DailyUsageBucket[] = [];
+  const fmt = new Intl.DateTimeFormat(undefined, {
+    month: "short",
+    day: "numeric",
+  });
+
+  for (let i = dayCount - 1; i >= 0; i--) {
+    const dayStart = todayStart - i * 86_400_000;
+    const dayEnd = dayStart + 86_400_000;
+    const dayEvents = events.filter((e) => e.ts >= dayStart && e.ts < dayEnd);
+    const totals = reduceUsageTotals(dayEvents);
+    buckets.push({
+      dayStart,
+      label: fmt.format(new Date(dayStart)),
+      totalTokens: totals.totalTokens,
+      requests: totals.requests,
+    });
+  }
+  return buckets;
+}
+
+export function computeModelUsageRows(events: UsageEvent[]): ModelUsageRow[] {
+  const byModel = new Map<ModelId, UsageEvent[]>();
+  for (const e of events) {
+    const list = byModel.get(e.modelId) ?? [];
+    list.push(e);
+    byModel.set(e.modelId, list);
+  }
+
+  const rows: ModelUsageRow[] = [];
+  for (const [modelId, list] of byModel) {
+    const def = getModel(modelId);
+    const totals = reduceUsageTotals(list);
+    rows.push({
+      modelId,
+      label: def.label,
+      provider: def.provider,
+      totals,
+      estimatedUsd: list.reduce((n, ev) => n + estimateEventCostUsd(ev), 0),
+    });
+  }
+
+  rows.sort((a, b) => b.totals.totalTokens - a.totals.totalTokens);
+  return rows;
+}
+
 function eventTokens(e: UsageEvent): number {
   return e.inputTokens + e.outputTokens;
 }
 
-function reduceTotals(events: UsageEvent[]): UsageTotals {
+export function reduceUsageTotals(events: UsageEvent[]): UsageTotals {
   if (events.length === 0) {
     return {
       requests: 0,
@@ -170,7 +275,7 @@ function averageWeekly(events: UsageEvent[]): {
 }
 
 export function computeUsageSummary(events: UsageEvent[]): UsageSummary {
-  const last5h = reduceTotals(eventsSince(events, FIVE_HOURS_MS));
+  const last5h = reduceUsageTotals(eventsSince(events, FIVE_HOURS_MS));
   const totalTokens = events.reduce((n, e) => n + eventTokens(e), 0);
   const weekly = averageWeekly(events);
 
@@ -191,9 +296,9 @@ export function computeProviderUsage(
   const mine = events.filter((e) => e.provider === provider);
   return {
     provider,
-    last5h: reduceTotals(eventsSince(mine, FIVE_HOURS_MS)),
-    last7d: reduceTotals(eventsSince(mine, WEEK_MS)),
-    allTime: reduceTotals(mine),
+    last5h: reduceUsageTotals(eventsSince(mine, FIVE_HOURS_MS)),
+    last7d: reduceUsageTotals(eventsSince(mine, WEEK_MS)),
+    allTime: reduceUsageTotals(mine),
   };
 }
 

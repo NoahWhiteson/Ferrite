@@ -5,6 +5,8 @@ import type { ReactNode } from "react";
 type Props = {
   active?: boolean;
   destructive?: boolean;
+  /** Green animated border for plan approval cards. */
+  plan?: boolean;
   className?: string;
   innerClassName?: string;
   children: ReactNode;
@@ -13,6 +15,7 @@ type Props = {
 export function MovingBorderCard({
   active = false,
   destructive = false,
+  plan = false,
   className,
   innerClassName,
   children,
@@ -23,6 +26,7 @@ export function MovingBorderCard({
         "moving-border-card",
         active && "moving-border-card--active",
         destructive && "moving-border-card--destructive",
+        plan && "moving-border-card--plan",
         className,
       )}
     >

@@ -11,6 +11,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { ModelIcon } from "./ModelIcon";
 import { importCodexCliAuth, detectCodexCliAuth } from "./codexCliImport";
+import { prefetchCodexModelCatalog } from "./codexModels";
 import { prefetchCodexUsage } from "./codexUsageCache";
 import {
   beginOpenAiDeviceAuth,
@@ -114,6 +115,7 @@ export function ProviderConnectCard({ config, account }: Props) {
     try {
       await connectOpenAiChatGptOAuth();
       void prefetchCodexUsage();
+      void prefetchCodexModelCatalog();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "OAuth failed";
       setOauthError(msg);
@@ -134,6 +136,7 @@ export function ProviderConnectCard({ config, account }: Props) {
       await finishOpenAiDeviceAuth(begin.deviceAuthId, begin.userCode);
       setOpenAiDevice(null);
       void prefetchCodexUsage();
+      void prefetchCodexModelCatalog();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Device sign-in failed";
       setOauthError(msg);
@@ -150,6 +153,7 @@ export function ProviderConnectCard({ config, account }: Props) {
     try {
       await importCodexCliAuth();
       void prefetchCodexUsage();
+      void prefetchCodexModelCatalog();
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Import failed";
       setOauthError(msg);

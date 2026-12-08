@@ -1,33 +1,15 @@
 import type { ApiChatMessage } from "./modelApi";
 import type { OpenAiTool } from "./openaiToolSchemas";
+import {
+  streamChatCompletions,
+  type ChatCompletionsStreamResult,
+  type StreamToolCallAccum,
+} from "./chatCompletionsStream";
 
 const DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
 
-export type StreamToolCallAccum = {
-  id: string;
-  name: string;
-  arguments: string;
-};
-
-export type DeepseekStreamResult = {
-  content: string;
-  toolCalls: StreamToolCallAccum[];
-  finishReason: string | null;
-};
-
-type SseChunk = {
-  choices?: Array<{
-    delta?: {
-      content?: string | null;
-      tool_calls?: Array<{
-        index: number;
-        id?: string;
-        function?: { name?: string; arguments?: string };
-      }>;
-    };
-    finish_reason?: string | null;
-  }>;
-};
+export type { StreamToolCallAccum };
+export type DeepseekStreamResult = ChatCompletionsStreamResult;
 
 export async function streamDeepseekChat(params: {
   apiKey: string;
@@ -36,89 +18,17 @@ export async function streamDeepseekChat(params: {
   tools: OpenAiTool[];
   signal?: AbortSignal;
   onTextDelta: (text: string) => void;
+  onToolCallsUpdate?: (toolCalls: StreamToolCallAccum[]) => void;
 }): Promise<DeepseekStreamResult> {
-  const res = await fetch(DEEPSEEK_URL, {
-    method: "POST",
+  return streamChatCompletions({
+    url: DEEPSEEK_URL,
+    headers: { Authorization: `Bearer ${params.apiKey}` },
+    model: params.model,
+    messages: params.messages,
+    tools: params.tools,
     signal: params.signal,
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${params.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: params.model,
-      messages: params.messages,
-      tools: params.tools,
-      stream: true,
-      max_tokens: 1400,
-    }),
+    onTextDelta: params.onTextDelta,
+    onToolCallsUpdate: params.onToolCallsUpdate,
+    providerLabel: "DeepSeek",
   });
-
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(
-      `DeepSeek ${res.status}: ${body.slice(0, 280) || res.statusText}`,
-    );
-  }
-
-  const reader = res.body?.getReader();
-  if (!reader) throw new Error("No response body");
-
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let content = "";
-  const toolAcc = new Map<number, StreamToolCallAccum>();
-  let finishReason: string | null = null;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? "";
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("data:")) continue;
-      const data = trimmed.slice(5).trim();
-      if (!data || data === "[DONE]") continue;
-
-      let parsed: SseChunk;
-      try {
-        parsed = JSON.parse(data) as SseChunk;
-      } catch {
-        continue;
-      }
-
-      const choice = parsed.choices?.[0];
-      const delta = choice?.delta;
-      if (choice?.finish_reason) finishReason = choice.finish_reason;
-
-      if (delta?.content) {
-        content += delta.content;
-        params.onTextDelta(delta.content);
-      }
-
-      if (delta?.tool_calls) {
-        for (const tc of delta.tool_calls) {
-          const cur = toolAcc.get(tc.index) ?? {
-            id: "",
-            name: "",
-            arguments: "",
-          };
-          if (tc.id) cur.id = tc.id;
-          if (tc.function?.name) cur.name = tc.function.name;
-          if (tc.function?.arguments) cur.arguments += tc.function.arguments;
-          toolAcc.set(tc.index, cur);
-        }
-      }
-    }
-  }
-
-  const toolCalls = [...toolAcc.entries()]
-    .sort(([a], [b]) => a - b)
-    .map(([, v]) => v)
-    .filter((t) => t.name);
-
-  return { content, toolCalls, finishReason };
 }

@@ -415,6 +415,60 @@ export function openAiToolsForAde(): OpenAiTool[] {
     {
       type: "function",
       function: {
+        name: "offer_plan",
+        description:
+          "Required before write_plan: show the green plan approval card (Generate plan for …) and wait for the user to accept. Use when scaffolding a large project, many moving parts, or you need structured thinking — not for small fixes. Always call offer_plan before write_plan, even if the user asked for a plan in chat.",
+        parameters: {
+          type: "object",
+          properties: {
+            topic: {
+              type: "string",
+              description:
+                "Short label for the plan, e.g. “SaaS dashboard MVP” or “Auth refactor”",
+            },
+            reason: {
+              type: "string",
+              description:
+                "One sentence on why a plan helps (shown on the card). Optional.",
+            },
+          },
+          required: ["topic"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
+        name: "write_plan",
+        description:
+          "Write or update the project plan in the right-hand Plan panel (markdown). Only after the user accepted offer_plan on the green plan card. Never call before offer_plan approval. Use complete:true on the final call when the plan is finished.",
+        parameters: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "Plan title in the panel header" },
+            emoji: {
+              type: "string",
+              description: "Single emoji icon for the panel header",
+            },
+            markdown: {
+              type: "string",
+              description: "Full plan body in GitHub-flavored Markdown",
+            },
+            complete: {
+              type: "boolean",
+              description:
+                "True when the plan is final and the Build It! button should appear",
+            },
+          },
+          required: ["title", "markdown"],
+          additionalProperties: false,
+        },
+      },
+    },
+    {
+      type: "function",
+      function: {
         name: "offer_follow_up",
         description:
           "Register one closing yes/no question the user can accept with Tab. Call at most once per assistant reply when suggesting a concrete next step.",

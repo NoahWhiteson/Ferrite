@@ -5,6 +5,7 @@ import { Modal } from "./Modal";
 import { ModelIcon } from "./ModelIcon";
 import { getFavoriteIds, toggleFavorite } from "./modelFavorites";
 import { getVisibleModels, visibleModelCount } from "./modelVisibility";
+import { modelLabelForPicker } from "./codexModels";
 import { MODEL_GROUPS, type ModelDef, type ModelId } from "./models";
 import { useModelVisibility } from "./useModelVisibility";
 
@@ -65,7 +66,9 @@ export function ModelPickerModal({
         >
           <span className="model-select-option-leading">
             <ModelIcon provider={model.provider} />
-            <span className="model-select-option-name">{model.label}</span>
+            <span className="model-select-option-name">
+              {modelLabelForPicker(model.id)}
+            </span>
           </span>
           <span className="model-select-points">{model.points} pts</span>
         </button>

@@ -9,6 +9,7 @@ import {
   ShieldUserIcon,
   SlidersHorizontalIcon,
   UserCircleIcon,
+  Wrench01Icon,
 } from "@hugeicons/core-free-icons";
 import { SettingsAccountPanel } from "./SettingsAccountPanel";
 import { SettingsGeneralPanel } from "./SettingsGeneralPanel";
@@ -16,6 +17,7 @@ import { SettingsAppearancePanel } from "./SettingsAppearancePanel";
 import { SettingsModelsPanel } from "./SettingsModelsPanel";
 import { SettingsPlaceholderPanel } from "./SettingsPlaceholderPanel";
 import { SettingsSecurityPanel } from "./SettingsSecurityPanel";
+import { SettingsServicesPanel } from "./SettingsServicesPanel";
 import { UsagePanel } from "./UsagePanel";
 
 export type SettingsTabId =
@@ -25,7 +27,8 @@ export type SettingsTabId =
   | "account"
   | "usage"
   | "security"
-  | "appearance";
+  | "appearance"
+  | "services";
 
 type NavItem = {
   id: SettingsTabId;
@@ -48,7 +51,14 @@ const NAV_GROUPS: NavGroup[] = [
   },
   {
     label: "AI",
-    items: [{ id: "models", label: "Models & providers", icon: AiChipIcon }],
+    items: [
+      { id: "models", label: "Models & providers", icon: AiChipIcon },
+      {
+        id: "services",
+        label: "Services & tools",
+        icon: Wrench01Icon,
+      },
+    ],
   },
   {
     label: "Account",
@@ -80,6 +90,10 @@ const PAGE_META: Partial<
   models: {
     title: "Models & providers",
     subtitle: "ChatGPT / Claude connections, API keys, and picker visibility.",
+  },
+  services: {
+    title: "Services & tools",
+    subtitle: "API health probes and the full agent tool catalog.",
   },
   account: {
     title: "Profile",
@@ -170,6 +184,8 @@ export function SettingsView({ tab, onTabChange, onClose }: Props) {
             <SettingsAccountPanel />
           ) : tab === "models" ? (
             <SettingsModelsPanel />
+          ) : tab === "services" ? (
+            <SettingsServicesPanel />
           ) : tab === "appearance" ? (
             <SettingsAppearancePanel />
           ) : tab === "usage" ? (

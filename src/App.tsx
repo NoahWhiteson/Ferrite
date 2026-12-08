@@ -1,11 +1,19 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import { latestFollowUpInThread } from "./followUpOffer";
 import { useFollowUpTabKey } from "./useFollowUpTabKey";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   ChartColumnIcon,
   ChatIcon,
+  Folder01Icon,
   Settings02Icon,
   ShoppingBag01Icon,
 } from "@hugeicons/core-free-icons";
@@ -14,7 +22,11 @@ import { ChatBackdrop } from "./ChatBackdrop";
 import { confirmDialog } from "./confirmDialog";
 import { runAssistantTurn } from "./assistantTurn";
 import { generateChatTitle } from "./chatTitle";
-import { assertModelReady, resolveApiModel } from "./modelApi";
+import {
+  assertModelReady,
+  resolveChatCompletionAuth,
+  searchGateApiModel,
+} from "./modelApi";
 import { DEFAULT_MODEL_ID, getModel, isModelId, type ModelId } from "./models";
 import {
   pendingAttachmentsFromFiles,
@@ -23,9 +35,12 @@ import {
   type PendingComposerAttachment,
 } from "./chatAttachments";
 import {
+  type AssistantPlanPart,
   type Chat,
   archiveAssistantCommandApproval,
+  archiveAssistantPlanOffer,
   archiveAssistantTool,
+  markAssistantPlanBuilt,
   removeAssistantToolPart,
   appendAssistantPart,
   chatTitleFromText,
@@ -55,10 +70,16 @@ import {
 import { SidebarChatRow } from "./SidebarChatRow";
 import { ShopView } from "./ShopView";
 import { ChatSidebar } from "./ChatSidebar";
+import { ProjectsSidebar } from "./ProjectsSidebar";
 import { ProfileCard } from "./ProfileCard";
 import { SettingsView, type SettingsTabId } from "./SettingsView";
 import { useAppearanceSettings } from "./useAppearanceSettings";
 import { submitCommandApproval } from "./commandApproval";
+import { submitPlanOffer } from "./planOffer";
+import { findActivePlanInMessages } from "./planParts";
+import { PlanPanel } from "./PlanPanel";
+import { RightDockSlot } from "./RightDockSlot";
+import { useRightDockWidth } from "./useRightDockWidth";
 import { TerminalPanel } from "./TerminalPanel";
 import { useTerminals } from "./useTerminals";
 import { recordChatUsage } from "./usageLedger";
@@ -68,7 +89,7 @@ import { registerChatAgentBridge } from "./chatAgentBridge";
 import { registerTerminalUiBridge } from "./terminalUiBridge";
 import "./App.css";
 
-type SidebarTab = "chat" | "shop";
+type SidebarTab = "chat" | "projects" | "shop";
 
 const CROSSFADE = { duration: 0.22, ease: "easeInOut" as const };
 
@@ -97,6 +118,7 @@ export default function App() {
     null,
   );
   const [runningChatId, setRunningChatId] = useState<string | null>(null);
+  const [inferenceStoppable, setInferenceStoppable] = useState(false);
   const inferenceAbortRef = useRef<AbortController | null>(null);
   const chatsRef = useRef(chats);
   const activeChatIdRef = useRef(activeChatId);
@@ -109,12 +131,40 @@ export default function App() {
   const frames = useRef(0);
   const lastTick = useRef(performance.now());
 
-  const showChatSidebar = settingsTab === null && sidebarTab === "chat";
+  const showSecondarySidebar =
+    settingsTab === null && (sidebarTab === "chat" || sidebarTab === "projects");
   const terminals = useTerminals();
   const terminalsRef = useRef(terminals);
   terminalsRef.current = terminals;
   const hasTerminals = terminals.terminals.length > 0;
   const showTerminalDock = !settingsTab && hasTerminals && terminals.panelOpen;
+  const [planPanelOpen, setPlanPanelOpen] = useState(true);
+  const [planPanelAwaiting, setPlanPanelAwaiting] = useState(false);
+  const planPanelPlaceholder = useMemo(
+    (): AssistantPlanPart => ({
+      type: "plan",
+      id: "plan-awaiting",
+      title: "Project plan",
+      emoji: "📋",
+      markdown: "",
+      status: "writing",
+    }),
+    [],
+  );
+  const activeChat = useMemo(
+    () => chats.find((c) => c.id === activeChatId) ?? null,
+    [chats, activeChatId],
+  );
+  const activePlan = useMemo(
+    () => findActivePlanInMessages(activeChat?.messages ?? []),
+    [activeChat?.messages],
+  );
+  const showPlanDock =
+    !settingsTab &&
+    planPanelOpen &&
+    (!!activePlan || planPanelAwaiting);
+  const showRightDock = showPlanDock || showTerminalDock;
+  const { width: rightDockWidth, onResizePointerDown } = useRightDockWidth();
 
   const openSettings = (tab: SettingsTabId) => {
     setSettingsTab(tab);
@@ -184,7 +234,6 @@ export default function App() {
     saveChatWorkspace({ chats, projects });
   }, [chats, projects]);
 
-  const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
   const chatActive = activeChat !== null && activeChat.messages.length > 0;
 
   const latestFollowUp = useMemo(
@@ -530,7 +579,47 @@ export default function App() {
     [],
   );
 
+  const handlePlanOffer = useCallback(
+    (_messageId: string, partId: string, decision: Parameters<typeof submitPlanOffer>[1]) => {
+      submitPlanOffer(partId, decision);
+      if (decision === "accept") {
+        setPlanPanelOpen(true);
+        setPlanPanelAwaiting(true);
+      }
+    },
+    [],
+  );
+
+  const handleArchivePlanOffer = useCallback(
+    (messageId: string, partId: string) => {
+      setChats((prev) =>
+        prev.map((c) => ({
+          ...c,
+          messages: archiveAssistantPlanOffer(c.messages, messageId, partId),
+        })),
+      );
+    },
+    [],
+  );
+
+  const stopInference = useCallback(() => {
+    inferenceAbortRef.current?.abort();
+    inferenceAbortRef.current = null;
+    setStreamingTextPartId(null);
+    setInferenceStoppable(false);
+    setRunningChatId(null);
+  }, []);
+
   const sendMessage = async (overrideText?: string) => {
+    if (
+      inferenceStoppable &&
+      runningChatId &&
+      runningChatId === activeChatId
+    ) {
+      stopInference();
+      return;
+    }
+
     const text = (overrideText ?? message).trim();
     if (!text && pendingAttachments.length === 0) return;
 
@@ -553,6 +642,7 @@ export default function App() {
     inferenceAbortRef.current?.abort();
     inferenceAbortRef.current = new AbortController();
     setStreamingTextPartId(null);
+    setInferenceStoppable(false);
 
     const userMsg = {
       id: newMessageId(),
@@ -645,26 +735,6 @@ export default function App() {
       return;
     }
 
-    if (model.provider !== "deepseek") {
-      setChats((prev) =>
-        prev.map((c) =>
-          c.id === chatId
-            ? {
-                ...c,
-                messages: appendAssistantPart(c.messages, assistantId, {
-                  type: "text",
-                  id: newMessageId(),
-                  content:
-                    "Chat for this provider is not wired yet in ADE. Use a DeepSeek model with an API key to test agent + tools.",
-                }),
-              }
-            : c,
-        ),
-      );
-      setMessage("");
-      return;
-    }
-
     setRunningChatId(chatId);
     void runAssistantTurn({
       chatId,
@@ -674,30 +744,158 @@ export default function App() {
       setChats,
       setStreamingTextPartId,
       signal: inferenceAbortRef.current.signal,
+      onInferenceActive: () => setInferenceStoppable(true),
+      onPlanPanelOpen: () => setPlanPanelOpen(true),
     }).finally(() => {
+      setInferenceStoppable(false);
       setRunningChatId((current) => (current === chatId ? null : current));
     });
 
-    if (isNewChat && model.provider === "deepseek") {
-      try {
-        const { apiKey } = assertModelReady(modelId);
-        const titleModel = resolveApiModel(modelId);
-        void generateChatTitle({
-          apiKey,
-          model: titleModel,
-          userMessage: usageText,
-        }).then((title) => {
+    if (
+      isNewChat &&
+      (model.provider === "deepseek" || model.provider === "openai")
+    ) {
+      void resolveChatCompletionAuth(modelId)
+        .then((auth) =>
+          generateChatTitle({
+            auth,
+            model: searchGateApiModel(modelId, auth),
+            userMessage: usageText,
+          }),
+        )
+        .then((title) => {
           setChats((prev) =>
             prev.map((c) => (c.id === chatId ? { ...c, title } : c)),
           );
+        })
+        .catch(() => {
+          /* keep truncated first-line title */
         });
-      } catch {
-        /* keep truncated first-line title */
-      }
     }
 
     setMessage("");
   };
+
+  const handleBuildPlan = useCallback(() => {
+    if (!activeChatId || !activePlan) return;
+    const { assistantMessageId, part } = activePlan;
+    setChats((prev) =>
+      prev.map((c) =>
+        c.id === activeChatId
+          ? {
+              ...c,
+              messages: markAssistantPlanBuilt(
+                c.messages,
+                assistantMessageId,
+                part.id,
+              ),
+            }
+          : c,
+      ),
+    );
+    void sendMessage(
+      `Build it — execute this plan step by step in the workspace.\n\n---\n\n${part.markdown}`,
+    );
+  }, [activeChatId, activePlan, sendMessage]);
+
+  useEffect(() => {
+    if (activePlan) {
+      setPlanPanelOpen(true);
+      setPlanPanelAwaiting(false);
+    }
+  }, [activePlan?.part.id]);
+
+  const regenerateAssistantMessage = useCallback(
+    (assistantMessageId: string) => {
+      if (!activeChatId || runningChatId === activeChatId) return;
+      const chat = chats.find((c) => c.id === activeChatId);
+      if (!chat) return;
+
+      const cutIndex = chat.messages.findIndex((m) => m.id === assistantMessageId);
+      if (cutIndex < 0) return;
+
+      let userIdx = -1;
+      for (let i = cutIndex - 1; i >= 0; i--) {
+        if (chat.messages[i].role === "user") {
+          userIdx = i;
+          break;
+        }
+      }
+      if (userIdx < 0) return;
+
+      const trimmed = chat.messages.slice(0, cutIndex);
+      const apiThread = trimmed;
+      const assistantId = newMessageId();
+      const modelForChat =
+        chat.modelId && isModelId(chat.modelId) ? chat.modelId : modelId;
+
+      inferenceAbortRef.current?.abort();
+      inferenceAbortRef.current = new AbortController();
+      setStreamingTextPartId(null);
+      setInferenceStoppable(false);
+
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === activeChatId
+            ? {
+                ...c,
+                messages: [
+                  ...trimmed,
+                  {
+                    id: assistantId,
+                    role: "assistant" as const,
+                    parts: [],
+                    archivedTools: [],
+                  },
+                ],
+                modelId: modelForChat,
+              }
+            : c,
+        ),
+      );
+
+      try {
+        assertModelReady(modelForChat);
+      } catch (err) {
+        const errText = err instanceof Error ? err.message : String(err);
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id === activeChatId
+              ? {
+                  ...c,
+                  messages: appendAssistantPart(c.messages, assistantId, {
+                    type: "text",
+                    id: newMessageId(),
+                    content: errText,
+                  }),
+                }
+              : c,
+          ),
+        );
+        return;
+      }
+
+      setModelId(modelForChat);
+      setRunningChatId(activeChatId);
+      void runAssistantTurn({
+        chatId: activeChatId,
+        assistantId,
+        modelId: modelForChat,
+        getMessages: () => apiThread,
+        setChats,
+        setStreamingTextPartId,
+        signal: inferenceAbortRef.current.signal,
+        onInferenceActive: () => setInferenceStoppable(true),
+        onPlanPanelOpen: () => setPlanPanelOpen(true),
+      }).finally(() => {
+        setInferenceStoppable(false);
+        setRunningChatId((current) =>
+          current === activeChatId ? null : current,
+        );
+      });
+    },
+    [activeChatId, chats, modelId, runningChatId],
+  );
 
   useFollowUpTabKey({
     enabled: chatActive && settingsTab === null,
@@ -711,17 +909,20 @@ export default function App() {
       className={[
         "app",
         settingsTab ? "app--settings" : "",
-        showChatSidebar ? "app--chat-sidebar-open" : "",
+        showSecondarySidebar ? "app--chat-sidebar-open" : "",
       ]
         .filter(Boolean)
         .join(" ")}
     >
-      <aside className="sidebar sidebar--collapsed sidebar--rail">
+      <aside
+        className="sidebar sidebar--collapsed sidebar--rail"
+        data-tauri-drag-region="deep"
+      >
         <div className="sidebar-main">
           <div className="sidebar-rail-top">
             <img
               className="sidebar-rail__logo"
-              src="/ferrite-logo.png?v=3"
+              src="/ferrite-logo.png?v=4"
               alt="Ferrite"
               width={28}
               height={28}
@@ -737,6 +938,17 @@ export default function App() {
               onClick={returnToChat}
             >
               <HugeiconsIcon icon={ChatIcon} size={20} strokeWidth={2} />
+            </button>
+            <button
+              type="button"
+              className={`sidebar-rail__btn${sidebarTab === "projects" && !settingsTab ? " sidebar-rail__btn--active" : ""}`}
+              aria-label="Projects"
+              onClick={() => {
+                closeSettings();
+                setSidebarTab("projects");
+              }}
+            >
+              <HugeiconsIcon icon={Folder01Icon} size={20} strokeWidth={2} />
             </button>
             <button
               type="button"
@@ -771,14 +983,20 @@ export default function App() {
         <ProfileCard expanded={false} onOpenSettings={openSettings} />
       </aside>
 
-      {showChatSidebar ? (
+      {showSecondarySidebar && sidebarTab === "chat" ? (
         <ChatSidebar
           onNewChat={handleNewChat}
+          chats={chats}
+          showArchivedChats={showArchivedChats}
+          onToggleArchived={() => setShowArchivedChats((v) => !v)}
+          renderChatRow={renderSidebarChat}
+        />
+      ) : null}
+      {showSecondarySidebar && sidebarTab === "projects" ? (
+        <ProjectsSidebar
           projects={projects}
           chats={chats}
           expandedProjectIds={expandedProjectIds}
-          showArchivedChats={showArchivedChats}
-          onToggleArchived={() => setShowArchivedChats((v) => !v)}
           onToggleProjectExpand={toggleProjectChatList}
           onNewProject={() => openProjectModal(null)}
           onEditProject={openEditProjectModal}
@@ -791,11 +1009,17 @@ export default function App() {
         className={[
           "main",
           settingsTab ? "main--settings" : "main--chat",
-          showTerminalDock ? "main--terminals" : "",
+          showRightDock ? "main--terminals" : "",
         ]
           .filter(Boolean)
           .join(" ")}
+        style={
+          showRightDock
+            ? ({ "--right-dock-w": `${rightDockWidth}px` } as CSSProperties)
+            : undefined
+        }
       >
+        <div className="mac-window-drag" data-tauri-drag-region aria-hidden />
         <AnimatePresence mode="wait" initial={false}>
           {settingsTab ? (
             <motion.div
@@ -832,7 +1056,7 @@ export default function App() {
               exit={{ opacity: 0 }}
               transition={CROSSFADE}
             >
-              {appearance.backdropEnabled ? (
+              {appearance.backdropEnabled && !chatActive ? (
                 <ChatBackdrop backdropId={appearance.backdropId} />
               ) : null}
               <div className="chat-workspace">
@@ -848,12 +1072,19 @@ export default function App() {
                     onRemoveTool={handleRemoveTool}
                     onArchiveApproval={handleArchiveApproval}
                     onCommandApproval={handleCommandApproval}
+                    onPlanOffer={handlePlanOffer}
+                    onArchivePlanOffer={handleArchivePlanOffer}
                     message={message}
                     modelId={modelId}
                     onMessageChange={setMessage}
                     onModelChange={handleModelChange}
+                    inferenceRunning={
+                      inferenceStoppable && runningChatId === activeChatId
+                    }
                     onSend={() => void sendMessage()}
+                    onStopInference={stopInference}
                     onSendUserMessage={(text) => void sendMessage(text)}
+                    onRegenerateAssistant={regenerateAssistantMessage}
                     pendingAttachments={pendingAttachments}
                     onPickAttachments={() =>
                       void pickComposerAttachments().then((picked) => {
@@ -880,20 +1111,40 @@ export default function App() {
                       settingsTab ? 0 : terminals.runningCount
                     }
                     onOpenTerminals={terminals.openPanel}
+                    chatTitle={activeChat?.title ?? "New chat"}
                   />
                 </div>
               </div>
             </motion.div>
           )}
         </AnimatePresence>
-        <TerminalPanel
-          open={showTerminalDock}
-          terminals={terminals.terminals}
-          activeId={terminals.activeId}
-          onSelect={terminals.setActiveId}
-          onClose={terminals.closePanel}
-          onKill={(id) => void terminals.killTerminal(id)}
-        />
+        {showRightDock ? (
+          <RightDockSlot onResizePointerDown={onResizePointerDown}>
+            {showPlanDock ? (
+              <PlanPanel
+                open={showPlanDock}
+                plan={
+                  activePlan?.part ??
+                  (planPanelAwaiting ? planPanelPlaceholder : null)
+                }
+                inferenceRunning={
+                  inferenceStoppable && runningChatId === activeChatId
+                }
+                onClose={() => setPlanPanelOpen(false)}
+                onBuild={handleBuildPlan}
+              />
+            ) : (
+              <TerminalPanel
+                open={showTerminalDock}
+                terminals={terminals.terminals}
+                activeId={terminals.activeId}
+                onSelect={terminals.setActiveId}
+                onClose={terminals.closePanel}
+                onKill={(id) => void terminals.killTerminal(id)}
+              />
+            )}
+          </RightDockSlot>
+        ) : null}
       </main>
 
       <ProjectCreateModal

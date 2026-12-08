@@ -7,6 +7,8 @@ mod terminals;
 mod projects;
 mod codex_auth;
 mod codex_usage;
+mod codex_chat;
+mod codex_models;
 mod openai_device;
 mod openai_oauth;
 
@@ -20,6 +22,9 @@ pub fn run() {
             claude_code::import_claude_code_oauth,
             openai_oauth::listen_openai_oauth_callback,
             codex_usage::fetch_codex_usage,
+            codex_chat::codex_chat_stream,
+            codex_chat::codex_chat_cancel,
+            codex_models::fetch_codex_models,
             codex_usage::detect_codex_cli_auth,
             codex_auth::import_codex_cli_auth,
             openai_device::openai_device_auth_begin,

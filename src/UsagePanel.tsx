@@ -24,6 +24,7 @@ import {
   providerLedgerLimits,
   type LimitBarModel,
 } from "./usageLimits";
+import { UsageStatsSection } from "./UsageStatsSection";
 import { useUsageEvents } from "./useUsageLedger";
 
 function LimitBar({
@@ -84,7 +85,6 @@ export function UsagePanel({ active }: Props) {
   );
   const [codexBusy, setCodexBusy] = useState(() => !loadCachedCodexUsage(usageAccountId));
   const [codexError, setCodexError] = useState<string | null>(null);
-  const [usageTab, setUsageTab] = useState<"overview" | "analytics">("overview");
   const openAiSubscription = hasOpenAiChatGptLink();
   const canTryUsage = openAiSubscription;
 
@@ -168,30 +168,6 @@ export function UsagePanel({ active }: Props) {
 
   return (
     <div className="usage-panel">
-      <div className="usage-seg" role="tablist" aria-label="Usage views">
-        <button
-          type="button"
-          role="tab"
-          className={`usage-seg__btn${usageTab === "overview" ? " usage-seg__btn--active" : ""}`}
-          aria-selected={usageTab === "overview"}
-          onClick={() => setUsageTab("overview")}
-        >
-          Overview
-        </button>
-        <button
-          type="button"
-          role="tab"
-          className={`usage-seg__btn${usageTab === "analytics" ? " usage-seg__btn--active" : ""}`}
-          aria-selected={usageTab === "analytics"}
-          onClick={() => setUsageTab("analytics")}
-        >
-          Analytics
-        </button>
-      </div>
-
-      {usageTab === "analytics" ? (
-        <p className="usage-muted">Analytics coming soon.</p>
-      ) : (
         <div className="settings-form usage-form">
           {canTryUsage ? (
             <>
@@ -295,8 +271,10 @@ export function UsagePanel({ active }: Props) {
               </ul>
             )}
           </section>
+
         </div>
-      )}
+
+      <UsageStatsSection events={events} />
     </div>
   );
 }

@@ -5,9 +5,12 @@ import { segmentAssistantParts } from "./assistantPartSegments";
 import type { ChatAssistantMessage } from "./chatStore";
 import { CommandApprovalCard } from "./CommandApprovalCard";
 import { FollowUpOfferTab } from "./FollowUpOfferTab";
+import { PlanOfferCard } from "./PlanOfferCard";
 import { ToolActionGroup } from "./ToolActionGroup";
 import type { CommandApprovalDecision } from "./commandApproval";
 import { useScheduleApprovalArchival } from "./useScheduleApprovalArchival";
+import { useSchedulePlanOfferArchival } from "./useSchedulePlanOfferArchival";
+import type { PlanOfferDecision } from "./planOffer";
 import { useScheduleToolArchival } from "./useScheduleToolArchival";
 
 const LAYOUT_EASE = [0.25, 1, 0.5, 1] as const;
@@ -34,6 +37,12 @@ type Props = {
   ) => void;
   onAcceptFollowUp?: (userMessage: string) => void;
   activeFollowUpPartId?: string | null;
+  onPlanOffer?: (
+    messageId: string,
+    partId: string,
+    decision: PlanOfferDecision,
+  ) => void;
+  onArchivePlanOffer?: (messageId: string, partId: string) => void;
 };
 
 export function AssistantMessage({
@@ -46,6 +55,8 @@ export function AssistantMessage({
   onCommandApproval,
   onAcceptFollowUp,
   activeFollowUpPartId = null,
+  onPlanOffer,
+  onArchivePlanOffer,
 }: Props) {
   const parts = message.parts ?? [];
   const archivedTools = message.archivedTools ?? [];
@@ -56,6 +67,11 @@ export function AssistantMessage({
     message.id,
     parts,
     onArchiveApproval ?? (() => undefined),
+  );
+  useSchedulePlanOfferArchival(
+    message.id,
+    parts,
+    onArchivePlanOffer ?? (() => undefined),
   );
 
   return (
@@ -123,6 +139,22 @@ export function AssistantMessage({
                     part={segment.part}
                     onDecide={(decision) =>
                       onCommandApproval?.(message.id, segment.part.id, decision)
+                    }
+                  />
+                </div>
+              );
+            }
+
+            if (segment.type === "plan_offer") {
+              return (
+                <div
+                  key={`plan-offer-${segment.part.id}`}
+                  className="chat-msg__segment chat-msg__segment--plan-offer"
+                >
+                  <PlanOfferCard
+                    part={segment.part}
+                    onDecide={(decision) =>
+                      onPlanOffer?.(message.id, segment.part.id, decision)
                     }
                   />
                 </div>

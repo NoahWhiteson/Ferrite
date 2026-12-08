@@ -56,11 +56,35 @@ export type AssistantFollowUpOfferPart = {
   acceptMessage: string;
 };
 
+export type PlanOfferStatus = "pending" | "accepted" | "declined";
+
+export type AssistantPlanOfferPart = {
+  type: "plan_offer";
+  id: string;
+  topic: string;
+  reason: string;
+  status: PlanOfferStatus;
+};
+
+export type PlanStatus = "writing" | "ready";
+
+export type AssistantPlanPart = {
+  type: "plan";
+  id: string;
+  title: string;
+  emoji: string;
+  markdown: string;
+  status: PlanStatus;
+  built?: boolean;
+};
+
 export type AssistantPart =
   | AssistantTextPart
   | AssistantToolPart
   | AssistantCommandApprovalPart
-  | AssistantFollowUpOfferPart;
+  | AssistantFollowUpOfferPart
+  | AssistantPlanOfferPart
+  | AssistantPlanPart;
 
 export type ChatAttachment = {
   id: string;
@@ -159,6 +183,69 @@ export function markAssistantToolDone(
   });
 }
 
+export function updatePlanOfferPart(
+  messages: ChatMessage[],
+  assistantId: string,
+  partId: string,
+  status: PlanOfferStatus,
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.id !== assistantId) return m;
+    return {
+      ...m,
+      parts: m.parts.map((p) =>
+        p.type === "plan_offer" && p.id === partId ? { ...p, status } : p,
+      ),
+    };
+  });
+}
+
+export function upsertAssistantPlanPart(
+  messages: ChatMessage[],
+  assistantId: string,
+  planId: string,
+  patch: Omit<AssistantPlanPart, "type" | "id">,
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.id !== assistantId) return m;
+    const existing = m.parts.find(
+      (p): p is AssistantPlanPart => p.type === "plan" && p.id === planId,
+    );
+    if (existing) {
+      return {
+        ...m,
+        parts: m.parts.map((p) =>
+          p.type === "plan" && p.id === planId
+            ? { ...existing, ...patch, type: "plan", id: planId }
+            : p,
+        ),
+      };
+    }
+    const part: AssistantPlanPart = {
+      type: "plan",
+      id: planId,
+      ...patch,
+    };
+    return { ...m, parts: [...m.parts, part] };
+  });
+}
+
+export function markAssistantPlanBuilt(
+  messages: ChatMessage[],
+  assistantId: string,
+  partId: string,
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.id !== assistantId) return m;
+    return {
+      ...m,
+      parts: m.parts.map((p) =>
+        p.type === "plan" && p.id === partId ? { ...p, built: true } : p,
+      ),
+    };
+  });
+}
+
 export function updateCommandApprovalPart(
   messages: ChatMessage[],
   assistantId: string,
@@ -174,6 +261,41 @@ export function updateCommandApprovalPart(
           ? { ...p, status }
           : p,
       ),
+    };
+  });
+}
+
+export function archiveAssistantPlanOffer(
+  messages: ChatMessage[],
+  assistantId: string,
+  partId: string,
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.id !== assistantId) return m;
+    const offer = m.parts.find(
+      (p): p is AssistantPlanOfferPart =>
+        p.type === "plan_offer" && p.id === partId,
+    );
+    if (!offer || offer.status === "pending") return m;
+
+    const path =
+      offer.status === "declined"
+        ? `(declined) ${offer.topic}`
+        : offer.topic;
+
+    const action: AssistantToolPart = {
+      type: "tool",
+      id: `plan-offer-${offer.id}`,
+      kind: "plan",
+      path,
+      status: "done",
+      completedAt: Date.now(),
+    };
+
+    return {
+      ...m,
+      parts: m.parts.filter((p) => p.id !== partId),
+      archivedTools: [...(m.archivedTools ?? []), action],
     };
   });
 }
@@ -223,6 +345,22 @@ export function removeAssistantToolPart(
     return {
       ...m,
       parts: m.parts.filter((p) => p.id !== partId),
+    };
+  });
+}
+
+export function removeAssistantTextPart(
+  messages: ChatMessage[],
+  assistantId: string,
+  partId: string,
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.id !== assistantId) return m;
+    return {
+      ...m,
+      parts: m.parts.filter(
+        (p) => !(p.type === "text" && p.id === partId),
+      ),
     };
   });
 }

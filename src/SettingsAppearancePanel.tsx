@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BackdropArtwork } from "./ChatBackdrop";
 import { CHAT_BACKDROPS } from "./chatBackdrops";
 import {
   getAppearanceSnapshot,
@@ -88,8 +89,11 @@ export function SettingsAppearancePanel() {
               className={`appearance-backdrop-card${settings.backdropId === backdrop.id ? " appearance-backdrop-card--active" : ""}`}
               onClick={() => patch({ backdropId: backdrop.id })}
             >
-              <div className="appearance-backdrop-card__preview">
-                <pre>{backdrop.art}</pre>
+              <div
+                className="appearance-backdrop-card__preview"
+                data-backdrop={backdrop.id}
+              >
+                <BackdropArtwork backdrop={backdrop} />
               </div>
               <span className="appearance-backdrop-card__title">
                 {backdrop.label}

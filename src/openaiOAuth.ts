@@ -9,7 +9,9 @@ export const OPENAI_REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
 
 const AUTH_URL = "https://auth.openai.com/oauth/authorize";
 const TOKEN_URL = "https://auth.openai.com/oauth/token";
-const SCOPES = "openid profile email offline_access";
+/** Codex CLI scopes — required for chatgpt.com/backend-api/codex/responses */
+const SCOPES =
+  "openid profile email offline_access api.connectors.read api.connectors.invoke";
 
 const PENDING_KEY = "ade-openai-oauth-pending";
 const REFRESH_MARGIN_MS = 120_000;
@@ -258,6 +260,9 @@ export function disconnectOpenAiOAuth() {
   sessionStorage.removeItem(PENDING_KEY);
   import("./codexUsageCache").then(({ clearCodexUsageCache }) => {
     clearCodexUsageCache();
+  });
+  import("./codexModels").then(({ clearCodexModelsCache }) => {
+    clearCodexModelsCache();
   });
   patchProviderAccount("openai", {
     subscriptionStatus: "disconnected",

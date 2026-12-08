@@ -1,39 +1,19 @@
-import { useEffect, useState } from "react";
-import { CHAT_BACKDROP_FPS, getBackdrop } from "./chatBackdrops";
+import { getBackdrop, type BackdropDef } from "./chatBackdrops";
 import type { BackdropId } from "./settingsAppearance";
 
-type Props = {
-  backdropId: BackdropId;
-  className?: string;
-};
-
-export function ChatBackdrop({ backdropId, className }: Props) {
-  const { frames } = getBackdrop(backdropId);
-  const [frame, setFrame] = useState(0);
-
-  useEffect(() => {
-    setFrame(0);
-  }, [backdropId]);
-
-  useEffect(() => {
-    const reduceMotion = window.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
-    if (reduceMotion || frames.length < 2) return;
-
-    const ms = Math.round(1000 / CHAT_BACKDROP_FPS);
-    const id = window.setInterval(() => {
-      setFrame((f) => (f + 1) % frames.length);
-    }, ms);
-
-    return () => window.clearInterval(id);
-  }, [frames]);
-
-  const extra = className ? ` ${className}` : "";
-
+export function BackdropArtwork({ backdrop }: { backdrop: BackdropDef }) {
   return (
-    <div className={`chat-backdrop${extra}`} aria-hidden>
-      <pre className="chat-backdrop__art">{frames[frame] ?? frames[0]}</pre>
+    <div className="backdrop-artwork" aria-hidden="true">
+      <pre>{backdrop.art}</pre>
+      <pre className="backdrop-artwork__details">{backdrop.details}</pre>
+    </div>
+  );
+}
+
+export function ChatBackdrop({ backdropId }: { backdropId: BackdropId }) {
+  return (
+    <div className="chat-backdrop" data-backdrop={backdropId} aria-hidden="true">
+      <BackdropArtwork backdrop={getBackdrop(backdropId)} />
     </div>
   );
 }

@@ -1,9 +1,13 @@
-import { LayoutGroup, motion } from "motion/react";
-import { useEffect, useMemo, useRef } from "react";
+import { AnimatePresence, LayoutGroup, motion } from "motion/react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { AssistantMessageToolbar } from "./AssistantMessageToolbar";
+import { assistantMessageHasBody } from "./assistantMessageText";
+import { EditSummaryCard } from "./EditSummaryCard";
+import { resolveEditSummaryAnchor } from "./fileEditSummary";
+import type { ChatAssistantMessage } from "./chatStore";
 import { latestFollowUpInThread } from "./followUpOffer";
 
 const COMPOSER_LAYOUT_EASE = [0.22, 1, 0.36, 1] as const;
-const COMPOSER_LAYOUT_MS = 0.48;
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   AttachmentIcon,
@@ -15,6 +19,7 @@ import {
 import { canPickWorkspaceFolder } from "./workspaceLocation";
 import { AssistantMessage } from "./AssistantMessage";
 import type { CommandApprovalDecision } from "./commandApproval";
+import type { PlanOfferDecision } from "./planOffer";
 import type { ChatMessage } from "./chatStore";
 import type { PendingComposerAttachment } from "./chatAttachments";
 import { filesFromClipboardEvent } from "./composerPasteFiles";
@@ -33,12 +38,21 @@ type Props = {
     partId: string,
     decision: CommandApprovalDecision,
   ) => void;
+  onPlanOffer?: (
+    messageId: string,
+    partId: string,
+    decision: PlanOfferDecision,
+  ) => void;
+  onArchivePlanOffer?: (messageId: string, partId: string) => void;
   message: string;
   modelId: ModelId;
   onMessageChange: (value: string) => void;
   onModelChange: (id: ModelId) => void;
   onSend: () => void;
+  onStopInference?: () => void;
+  inferenceRunning?: boolean;
   onSendUserMessage?: (text: string) => void;
+  onRegenerateAssistant?: (assistantMessageId: string) => void;
   pendingAttachments?: PendingComposerAttachment[];
   onPickAttachments?: () => void;
   onPasteAttachmentFiles?: (files: File[]) => void;
@@ -47,6 +61,7 @@ type Props = {
   onWorkspacePathPick: () => void;
   openTerminalCount?: number;
   onOpenTerminals?: () => void;
+  chatTitle?: string;
 };
 
 export function ChatView({
@@ -58,12 +73,17 @@ export function ChatView({
   onRemoveTool,
   onArchiveApproval,
   onCommandApproval,
+  onPlanOffer,
+  onArchivePlanOffer,
   message,
   modelId,
   onMessageChange,
   onModelChange,
   onSend,
+  onStopInference,
+  inferenceRunning = false,
   onSendUserMessage,
+  onRegenerateAssistant,
   pendingAttachments = [],
   onPickAttachments,
   onPasteAttachmentFiles,
@@ -72,10 +92,19 @@ export function ChatView({
   onWorkspacePathPick,
   openTerminalCount = 0,
   onOpenTerminals,
+  chatTitle = "Chat",
 }: Props) {
   const latestFollowUp = useMemo(
     () => latestFollowUpInThread(messages, streamingTextPartId),
     [messages, streamingTextPartId],
+  );
+
+  const editSummaryAnchor = useMemo(
+    () =>
+      active
+        ? resolveEditSummaryAnchor(messages, inferenceRunning)
+        : null,
+    [active, messages, inferenceRunning],
   );
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -83,6 +112,7 @@ export function ChatView({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pinnedToBottomRef = useRef(true);
   const prevMessageCountRef = useRef(0);
+  const [scrollChromeVisible, setScrollChromeVisible] = useState(false);
 
   const scrollPinThreshold = 96;
   const scrollRafRef = useRef(0);
@@ -106,6 +136,7 @@ export function ChatView({
     if (!el) return;
     const onScroll = () => {
       pinnedToBottomRef.current = isNearBottom(el);
+      setScrollChromeVisible(el.scrollTop > 14);
     };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
@@ -142,9 +173,15 @@ export function ChatView({
     inputRef.current?.focus();
   }, [active]);
 
+  useEffect(() => {
+    if (active) return;
+    setScrollChromeVisible(false);
+  }, [active]);
+
   return (
     <LayoutGroup id="chat-view">
-    <div
+    <motion.div
+      layoutRoot
       className={`chat-layout${active ? " chat-layout--active" : " chat-layout--idle"}`}
     >
       {openTerminalCount > 0 ? (
@@ -164,6 +201,14 @@ export function ChatView({
       ) : null}
       <h1 className="headline chat-headline">What do you want to build today?</h1>
 
+      <div className="chat-conversation">
+        <div
+          className={`chat-scroll-chrome${scrollChromeVisible && active ? " chat-scroll-chrome--visible" : ""}`}
+          aria-hidden={!scrollChromeVisible || !active}
+        >
+          <p className="chat-scroll-chrome__title">{chatTitle}</p>
+        </div>
+
       <div
         ref={scrollRef}
         className="chat-messages"
@@ -177,19 +222,52 @@ export function ChatView({
             className={`chat-msg chat-msg--${msg.role}`}
           >
             {msg.role === "assistant" ? (
-              <AssistantMessage
-                message={msg}
-                streamingTextPartId={streamingTextPartId}
-                onTextPartComplete={(partId) =>
-                  onAssistantTextPartComplete(msg.id, partId)
-                }
-                onArchiveTool={onArchiveTool}
-                onRemoveTool={onRemoveTool}
-                onArchiveApproval={onArchiveApproval}
-                onCommandApproval={onCommandApproval}
-                onAcceptFollowUp={onSendUserMessage}
-                activeFollowUpPartId={latestFollowUp?.partId ?? null}
-              />
+              <div className="chat-msg__assistant-wrap">
+                <AssistantMessage
+                  message={msg}
+                  streamingTextPartId={streamingTextPartId}
+                  onTextPartComplete={(partId) =>
+                    onAssistantTextPartComplete(msg.id, partId)
+                  }
+                  onArchiveTool={onArchiveTool}
+                  onRemoveTool={onRemoveTool}
+                  onArchiveApproval={onArchiveApproval}
+                  onCommandApproval={onCommandApproval}
+                  onPlanOffer={onPlanOffer}
+                  onArchivePlanOffer={onArchivePlanOffer}
+                  onAcceptFollowUp={onSendUserMessage}
+                  activeFollowUpPartId={latestFollowUp?.partId ?? null}
+                />
+                {(() => {
+                  const assistant = msg as ChatAssistantMessage;
+                  const streamingThis =
+                    assistant.parts.some(
+                      (p) =>
+                        p.type === "text" && p.id === streamingTextPartId,
+                    ) ?? false;
+                  const showToolbar =
+                    assistantMessageHasBody(assistant) && !streamingThis;
+                  return showToolbar ? (
+                    <AssistantMessageToolbar
+                      message={assistant}
+                      canRegenerate={
+                        !inferenceRunning &&
+                        assistant.parts.some((p) => p.type === "text")
+                      }
+                      onRegenerate={() => onRegenerateAssistant?.(msg.id)}
+                    />
+                  ) : null;
+                })()}
+                <AnimatePresence initial={false}>
+                  {editSummaryAnchor?.assistantMessageId === msg.id ? (
+                    <EditSummaryCard
+                      key={`edit-summary-${msg.id}`}
+                      items={editSummaryAnchor.items}
+                      workspacePath={workspacePath}
+                    />
+                  ) : null}
+                </AnimatePresence>
+              </div>
             ) : (
               <div className="chat-msg__body">
                 {msg.attachments?.length ? (
@@ -218,13 +296,8 @@ export function ChatView({
         </div>
       </div>
 
-      <motion.div
-        className="chat-composer-dock"
-        layout="position"
-        layoutDependency={active}
-        transition={{
-          layout: { duration: COMPOSER_LAYOUT_MS, ease: COMPOSER_LAYOUT_EASE },
-        }}
+      <div
+        className={`chat-composer-dock${active ? " chat-composer-dock--float" : ""}`}
       >
         <div className="composer-stack">
           <div className="composer-back" aria-hidden />
@@ -294,7 +367,8 @@ export function ChatView({
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                onSend();
+                if (inferenceRunning) onStopInference?.();
+                else onSend();
               }
             }}
           />
@@ -315,19 +389,40 @@ export function ChatView({
               <HugeiconsIcon icon={AttachmentIcon} size={18} strokeWidth={2} />
             </button>
             <div className="toolbar-spacer" />
-            <button
+            <motion.button
               type="button"
-              className="send-btn"
-              aria-label="Send"
-              onClick={onSend}
+              className={`send-btn${inferenceRunning ? " send-btn--stop" : ""}`}
+              aria-label={inferenceRunning ? "Stop" : "Send"}
+              title={inferenceRunning ? "Stop generation" : "Send"}
+              onClick={inferenceRunning ? () => onStopInference?.() : onSend}
+              whileTap={{ scale: 0.94 }}
+              transition={{ type: "spring", stiffness: 520, damping: 32 }}
             >
-              <HugeiconsIcon icon={SentIcon} size={18} strokeWidth={2} />
-            </button>
+              <span className="send-btn__icon">
+                <AnimatePresence mode="wait" initial={false}>
+                  <motion.span
+                    key={inferenceRunning ? "stop" : "send"}
+                    className="send-btn__icon-layer"
+                    initial={{ opacity: 0, scale: 0.72, rotate: -28 }}
+                    animate={{ opacity: 1, scale: 1, rotate: 0 }}
+                    exit={{ opacity: 0, scale: 0.72, rotate: 28 }}
+                    transition={{ duration: 0.22, ease: COMPOSER_LAYOUT_EASE }}
+                  >
+                    <HugeiconsIcon
+                      icon={inferenceRunning ? Cancel01Icon : SentIcon}
+                      size={18}
+                      strokeWidth={2}
+                    />
+                  </motion.span>
+                </AnimatePresence>
+              </span>
+            </motion.button>
           </div>
         </div>
         </div>
-      </motion.div>
-    </div>
+      </div>
+      </div>
+    </motion.div>
     </LayoutGroup>
   );
 }

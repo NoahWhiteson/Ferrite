@@ -48,6 +48,7 @@ export const TOOL_ACTION_KINDS = [
   "chat_search",
   "skill_list",
   "skill_use",
+  "plan",
 ] as const;
 /** skill_use is invoked via per-skill tool names from the catalog (e.g. design_skill). */
 
@@ -256,6 +257,7 @@ const META: Record<
   chat_cleanup: { verb: "Remove chats", icon: Chat01Icon },
   skill_list: { verb: "Skills", icon: Folder01Icon },
   skill_use: { verb: "Use skill", icon: FileViewIcon },
+  plan: { verb: "Plan", icon: FileViewIcon },
 };
 
 export function toolActionLabel(kind: ToolActionKind, path: string): string {
@@ -306,6 +308,9 @@ export function toolActionLabel(kind: ToolActionKind, path: string): string {
   }
   if (kind === "skill_use") {
     return path || "Skill";
+  }
+  if (kind === "plan") {
+    return path || "Plan";
   }
   return `${META[kind].verb} ${path}`;
 }
