@@ -1,10 +1,18 @@
 import { BASIC_AGENT_TOOLS, type ToolActionKind } from "./agentToolActions";
+import {
+  DISALLOWED_SEARCH_SHELL_MESSAGE,
+  isDisallowedSearchShell,
+} from "./searchShellPolicy";
+import { debugLog } from "./debugLog";
 
 export type ToolRunRequest = {
   kind: ToolActionKind;
   path: string;
   content?: string;
   query?: string;
+  new_name?: string;
+  to?: string;
+  ignore_case?: boolean;
 };
 
 export type ToolRunResult =
@@ -27,7 +35,7 @@ export function toolKindFromName(name: string): ToolActionKind | null {
 
 type TerminalInfo = { id: string; title: string; running: boolean };
 
-export async function runAgentToolByName(
+async function runAgentToolByNameImpl(
   name: string,
   argsJson: string,
 ): Promise<{ kind: ToolActionKind; path: string; result: ToolRunResult }> {
@@ -35,12 +43,15 @@ export async function runAgentToolByName(
   try {
     args = JSON.parse(argsJson) as Record<string, unknown>;
   } catch {
+    debugLog("error", "tool", `${name} — invalid JSON args`, argsJson);
     return {
       kind: "read",
       path: "?",
       result: { ok: false, error: "Invalid tool arguments JSON" },
     };
   }
+
+  debugLog("info", "tool", `→ ${name}`, args);
 
   const kind = toolKindFromName(name);
   if (!kind) {
@@ -49,6 +60,51 @@ export async function runAgentToolByName(
       path: "?",
       result: { ok: false, error: `Unknown tool: ${name}` },
     };
+  }
+
+  if (kind === "web_fetch") {
+    const result = await runWebTool("web_fetch", args);
+    const path =
+      typeof args.url === "string" ? args.url.trim() : "url";
+    return { kind, path, result };
+  }
+
+  if (kind === "grep") {
+    const pattern =
+      typeof args.pattern === "string" ? args.pattern.trim() : "";
+    const result = await runAgentTool({
+      kind: "grep",
+      path: typeof args.path === "string" ? args.path : ".",
+      query: pattern,
+      ignore_case: args.ignore_case === true,
+    });
+    return { kind, path: pattern || "pattern", result };
+  }
+
+  if (kind === "rename") {
+    const filePath = typeof args.path === "string" ? args.path : "";
+    const newName =
+      typeof args.new_name === "string" ? args.new_name.trim() : "";
+    const result = await runAgentTool({
+      kind: "rename",
+      path: filePath,
+      new_name: newName,
+    });
+    const label =
+      filePath && newName ? `${filePath} → ${newName}` : filePath || "?";
+    return { kind, path: label, result };
+  }
+
+  if (kind === "move") {
+    const from = typeof args.from === "string" ? args.from : "";
+    const to = typeof args.to === "string" ? args.to : "";
+    const result = await runAgentTool({
+      kind: "move",
+      path: from,
+      to,
+    });
+    const label = from && to ? `${from} → ${to}` : from || "?";
+    return { kind, path: label, result };
   }
 
   if (
@@ -83,6 +139,72 @@ export async function runAgentToolByName(
   });
 
   return { kind, path, result };
+}
+
+export async function runAgentToolByName(
+  name: string,
+  argsJson: string,
+): Promise<{ kind: ToolActionKind; path: string; result: ToolRunResult }> {
+  const t0 = performance.now();
+  const out = await runAgentToolByNameImpl(name, argsJson);
+  const ms = Math.round(performance.now() - t0);
+  if (out.result.ok) {
+    debugLog("info", "tool", `← ${name} (${ms}ms)`, {
+      path: out.path,
+      summaryChars: out.result.summary.length,
+      preview: out.result.summary.slice(0, 500),
+    });
+  } else {
+    debugLog("error", "tool", `← ${name} (${ms}ms)`, {
+      path: out.path,
+      error: out.result.error,
+    });
+  }
+  return out;
+}
+
+async function runWebTool(
+  kind: "web_fetch",
+  args: Record<string, unknown>,
+): Promise<ToolRunResult> {
+  if (!isTauri()) {
+    return {
+      ok: false,
+      error:
+        "Web tools run in the Ferrite desktop app (Tauri), not in browser-only preview.",
+    };
+  }
+
+  try {
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => resolve());
+    });
+
+    if (kind === "web_fetch") {
+      const url = typeof args.url === "string" ? args.url.trim() : "";
+      if (!url) return { ok: false, error: "url is required" };
+      const max_chars =
+        typeof args.max_chars === "number" && Number.isFinite(args.max_chars)
+          ? args.max_chars
+          : undefined;
+      const t0 = performance.now();
+      debugLog("info", "web", "invoke web_fetch", { url, max_chars });
+      const summary = await invoke<string>("web_fetch", { url, max_chars });
+      debugLog("info", "web", `web_fetch ok (${Math.round(performance.now() - t0)}ms)`, {
+        chars: summary.length,
+      });
+      return { ok: true, summary };
+    }
+
+    return { ok: false, error: "Unsupported web tool" };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    debugLog("error", "web", "web_fetch failed", message);
+    return {
+      ok: false,
+      error: message,
+    };
+  }
 }
 
 async function runTerminalTool(
@@ -147,6 +269,9 @@ async function runTerminalTool(
     if (kind === "terminal_exec") {
       const command = typeof args.command === "string" ? args.command.trim() : "";
       if (!command) return { ok: false, error: "command is required" };
+      if (isDisallowedSearchShell(command)) {
+        return { ok: false, error: DISALLOWED_SEARCH_SHELL_MESSAGE };
+      }
 
       const waitMs =
         typeof args.wait_ms === "number" && Number.isFinite(args.wait_ms)
@@ -248,6 +373,42 @@ export async function runAgentTool(
           path: request.path && request.path !== "." ? request.path : null,
         });
         return { ok: true, summary: hits || "No matches" };
+      }
+      case "grep": {
+        const pattern = request.query?.trim();
+        if (!pattern) return { ok: false, error: "pattern is required" };
+        const hits = await invoke<string>("workspace_grep", {
+          pattern,
+          path: request.path && request.path !== "." ? request.path : null,
+          ignore_case: request.ignore_case === true ? true : null,
+        });
+        return { ok: true, summary: hits };
+      }
+      case "rename": {
+        const newName = request.new_name?.trim();
+        if (!request.path.trim()) {
+          return { ok: false, error: "path is required" };
+        }
+        if (!newName) {
+          return { ok: false, error: "new_name is required" };
+        }
+        const dest = await invoke<string>("workspace_rename_file", {
+          path: request.path,
+          new_name: newName,
+        });
+        return { ok: true, summary: `Renamed to ${dest}` };
+      }
+      case "move": {
+        const to = request.to?.trim();
+        if (!request.path.trim()) {
+          return { ok: false, error: "from path is required" };
+        }
+        if (!to) return { ok: false, error: "to path is required" };
+        const dest = await invoke<string>("workspace_move_file", {
+          from: request.path,
+          to,
+        });
+        return { ok: true, summary: `Moved to ${dest}` };
       }
       default:
         return { ok: false, error: "Unsupported tool" };

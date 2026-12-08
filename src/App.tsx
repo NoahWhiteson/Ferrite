@@ -1,5 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { latestFollowUpInThread } from "./followUpOffer";
+import { useFollowUpTabKey } from "./useFollowUpTabKey";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   ChartColumnIcon,
@@ -9,6 +11,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { ChatView } from "./ChatView";
 import { ChatBackdrop } from "./ChatBackdrop";
+import { confirmDialog } from "./confirmDialog";
 import { runAssistantTurn } from "./assistantTurn";
 import { generateChatTitle } from "./chatTitle";
 import { assertModelReady, resolveApiModel } from "./modelApi";
@@ -47,6 +50,8 @@ import { submitCommandApproval } from "./commandApproval";
 import { TerminalPanel } from "./TerminalPanel";
 import { useTerminals } from "./useTerminals";
 import { recordChatUsage } from "./usageLedger";
+import { DebugLogPanel } from "./DebugLogPanel";
+import { debugLog } from "./debugLog";
 import "./App.css";
 
 type SidebarTab = "chat" | "shop";
@@ -77,6 +82,7 @@ export default function App() {
   const inferenceAbortRef = useRef<AbortController | null>(null);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
   const [showPerf, setShowPerf] = useState(false);
+  const [showDebugLog, setShowDebugLog] = useState(false);
   const [fps, setFps] = useState(0);
   const frames = useRef(0);
   const lastTick = useRef(performance.now());
@@ -135,9 +141,20 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.shiftKey && e.key.toLowerCase() === "f") setShowPerf((v) => !v);
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setShowDebugLog((v) => !v);
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useEffect(() => {
+    debugLog("info", "app", "Ferrite ADE session", {
+      tauri: isTauriApp(),
+      userAgent: navigator.userAgent,
+    });
   }, []);
 
   useEffect(() => {
@@ -146,6 +163,16 @@ export default function App() {
 
   const activeChat = chats.find((c) => c.id === activeChatId) ?? null;
   const chatActive = activeChat !== null && activeChat.messages.length > 0;
+
+  const latestFollowUp = useMemo(
+    () =>
+      latestFollowUpInThread(
+        activeChat?.messages ?? [],
+        streamingTextPartId,
+      ),
+    [activeChat?.messages, streamingTextPartId],
+  );
+
   const [workspacePath, setWorkspacePath] = useState("");
   const [sessionWorkspacePath, setSessionWorkspacePath] = useState<
     string | null
@@ -236,8 +263,9 @@ export default function App() {
   }, [activeChatId, patchChat, projects]);
 
   const deleteChat = useCallback(
-    (chatId: string) => {
-      if (!window.confirm("Delete this chat?")) return;
+    async (chatId: string) => {
+      const ok = await confirmDialog("Delete this chat?", "Delete chat");
+      if (!ok) return;
       setChats((prev) => prev.filter((c) => c.id !== chatId));
       if (activeChatId === chatId) {
         inferenceAbortRef.current?.abort();
@@ -307,11 +335,12 @@ export default function App() {
   }, []);
 
   const deleteProject = useCallback(
-    (projectId: string) => {
+    async (projectId: string) => {
       const project = projects.find((p) => p.id === projectId);
       if (!project) return;
-      const ok = window.confirm(
+      const ok = await confirmDialog(
         `Delete project “${project.name}”? Chats stay in your sidebar, unassigned from this project.`,
+        "Delete project",
       );
       if (!ok) return;
       setProjects((prev) => prev.filter((p) => p.id !== projectId));
@@ -418,8 +447,8 @@ export default function App() {
     [],
   );
 
-  const sendMessage = () => {
-    const text = message.trim();
+  const sendMessage = (overrideText?: string) => {
+    const text = (overrideText ?? message).trim();
     if (!text) return;
     recordChatUsage(modelId, text);
     inferenceAbortRef.current?.abort();
@@ -547,6 +576,13 @@ export default function App() {
 
     setMessage("");
   };
+
+  useFollowUpTabKey({
+    enabled: chatActive && settingsTab === null,
+    latestFollowUp,
+    composerDraft: message,
+    onAccept: (reply) => sendMessage(reply),
+  });
 
   return (
     <div
@@ -683,7 +719,8 @@ export default function App() {
                     modelId={modelId}
                     onMessageChange={setMessage}
                     onModelChange={handleModelChange}
-                    onSend={sendMessage}
+                    onSend={() => sendMessage()}
+                    onSendUserMessage={(text) => sendMessage(text)}
                     workspacePath={workspacePath}
                     onWorkspacePathPick={() => void handleWorkspacePathPick()}
                     showTerminalPeek={showTerminalPeek}
@@ -722,6 +759,11 @@ export default function App() {
           <div className="perf-hint">Shift+F — hide</div>
         </div>
       )}
+
+      <DebugLogPanel
+        open={showDebugLog}
+        onClose={() => setShowDebugLog(false)}
+      />
     </div>
   );
 }

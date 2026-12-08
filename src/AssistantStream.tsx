@@ -23,7 +23,12 @@ type StreamChunk = {
   text: string;
 };
 
-export function AssistantStream({ text, play, live, onComplete }: Props) {
+export function AssistantStream({
+  text,
+  play,
+  live,
+  onComplete,
+}: Props) {
   const tokens = useMemo(() => tokenizeForStream(text), [text]);
   const [count, setCount] = useState(play ? 0 : tokens.length);
   const [chunks, setChunks] = useState<StreamChunk[]>([]);
@@ -80,16 +85,18 @@ export function AssistantStream({ text, play, live, onComplete }: Props) {
   }, [play, done, onComplete]);
 
   if (live) {
+    if (!text.trim()) return null;
     return (
-      <div className="chat-msg__body ai-stream-static">
+      <div className="chat-msg__body">
         <AssistantMarkdown content={text} />
       </div>
     );
   }
 
   if (!play) {
+    if (!text.trim()) return null;
     return (
-      <div className="chat-msg__body ai-stream-static">
+      <div className="chat-msg__body">
         <AssistantMarkdown content={text} />
       </div>
     );

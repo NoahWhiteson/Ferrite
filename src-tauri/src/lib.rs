@@ -1,4 +1,7 @@
 mod claude_code;
+mod omnibox;
+mod web_search;
+mod web_tools;
 mod workspace_tools;
 mod terminals;
 mod projects;
@@ -26,7 +29,13 @@ pub fn run() {
             workspace_tools::workspace_delete_file,
             workspace_tools::workspace_list_directory,
             workspace_tools::workspace_search_files,
+            workspace_tools::workspace_grep,
+            workspace_tools::workspace_rename_file,
+            workspace_tools::workspace_move_file,
             workspace_tools::workspace_run_command,
+            web_tools::web_fetch,
+            web_tools::web_search,
+            web_tools::web_search_hits,
             workspace_tools::workspace_root_path,
             workspace_tools::set_workspace_root,
             projects::default_project_path,

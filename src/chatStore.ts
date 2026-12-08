@@ -35,10 +35,18 @@ export type AssistantCommandApprovalPart = {
   status: CommandApprovalStatus;
 };
 
+export type AssistantFollowUpOfferPart = {
+  type: "follow_up_offer";
+  id: string;
+  question: string;
+  acceptMessage: string;
+};
+
 export type AssistantPart =
   | AssistantTextPart
   | AssistantToolPart
-  | AssistantCommandApprovalPart;
+  | AssistantCommandApprovalPart
+  | AssistantFollowUpOfferPart;
 
 export type ChatUserMessage = {
   id: string;

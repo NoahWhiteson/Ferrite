@@ -4,6 +4,7 @@ import { AssistantStream } from "./AssistantStream";
 import { segmentAssistantParts } from "./assistantPartSegments";
 import type { ChatAssistantMessage } from "./chatStore";
 import { CommandApprovalCard } from "./CommandApprovalCard";
+import { FollowUpOfferTab } from "./FollowUpOfferTab";
 import { ToolActionGroup } from "./ToolActionGroup";
 import type { CommandApprovalDecision } from "./commandApproval";
 import { useScheduleApprovalArchival } from "./useScheduleApprovalArchival";
@@ -31,6 +32,8 @@ type Props = {
     partId: string,
     decision: CommandApprovalDecision,
   ) => void;
+  onAcceptFollowUp?: (userMessage: string) => void;
+  activeFollowUpPartId?: string | null;
 };
 
 export function AssistantMessage({
@@ -41,6 +44,8 @@ export function AssistantMessage({
   onRemoveTool,
   onArchiveApproval,
   onCommandApproval,
+  onAcceptFollowUp,
+  activeFollowUpPartId = null,
 }: Props) {
   const parts = message.parts ?? [];
   const archivedTools = message.archivedTools ?? [];
@@ -82,6 +87,32 @@ export function AssistantMessage({
 
         <AnimatePresence initial={false} mode="popLayout">
           {segments.map((segment) => {
+            if (segment.type === "follow_up_offer") {
+              return (
+                <motion.div
+                  key={segment.part.id}
+                  className="chat-msg__segment chat-msg__segment--follow-up"
+                  layout="position"
+                  transition={{
+                    layout: { duration: LAYOUT_MS, ease: LAYOUT_EASE },
+                  }}
+                  style={{ width: "100%" }}
+                >
+                  <div className="chat-msg__body">
+                    <FollowUpOfferTab
+                      offer={segment.part.question}
+                      acceptMessage={segment.part.acceptMessage}
+                      active={
+                        !!onAcceptFollowUp &&
+                        activeFollowUpPartId === segment.part.id
+                      }
+                      onSend={onAcceptFollowUp ?? (() => undefined)}
+                    />
+                  </div>
+                </motion.div>
+              );
+            }
+
             if (segment.type === "approval") {
               return (
                 <div

@@ -170,6 +170,211 @@ fn search_dir(dir: &Path, query: &str, base: &Path, out: &mut Vec<String>, limit
     }
 }
 
+fn rel_display(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+#[tauri::command]
+pub fn workspace_rename_file(path: String, new_name: String) -> Result<String, String> {
+    let name = new_name.trim();
+    if name.is_empty() {
+        return Err("new_name is required".into());
+    }
+    if name.contains('/') || name.contains('\\') || name.contains("..") {
+        return Err("new_name must be a single file name (no slashes or ..)".into());
+    }
+    let src = resolve_under_workspace(&path)?;
+    if !src.exists() {
+        return Err(format!("not found: {path}"));
+    }
+    let parent = src
+        .parent()
+        .ok_or_else(|| "invalid source path".to_string())?;
+    let dest = parent.join(name);
+    let root = workspace_root()?;
+    if dest.exists() {
+        return Err(format!("already exists: {}", rel_display(&root, &dest)));
+    }
+    fs::rename(&src, &dest).map_err(|e| e.to_string())?;
+    Ok(rel_display(&root, &dest))
+}
+
+#[tauri::command]
+pub fn workspace_move_file(from: String, to: String) -> Result<String, String> {
+    let src = resolve_under_workspace(&from)?;
+    if !src.exists() {
+        return Err(format!("not found: {from}"));
+    }
+    let dest = resolve_under_workspace(&to)?;
+    if dest.exists() {
+        return Err(format!("destination already exists: {to}"));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    fs::rename(&src, &dest).map_err(|e| e.to_string())?;
+    let root = workspace_root()?;
+    Ok(rel_display(&root, &dest))
+}
+
+fn workspace_grep_impl(
+    pattern: String,
+    path: Option<String>,
+    ignore_case: Option<bool>,
+) -> Result<String, String> {
+    let pat = pattern.trim();
+    if pat.is_empty() {
+        return Err("pattern is required".into());
+    }
+    let root = workspace_root()?;
+    let start = match path {
+        Some(p) if !p.trim().is_empty() => resolve_under_workspace(&p)?,
+        _ => root.clone(),
+    };
+    if !start.exists() {
+        return Err("grep path does not exist".into());
+    }
+
+    let search_path = start.to_string_lossy();
+    let ic = ignore_case.unwrap_or(false);
+
+    let mut rg = Command::new("rg");
+    rg.arg("--line-number")
+        .arg("--color=never")
+        .arg("--no-heading")
+        .arg("--max-count")
+        .arg("30")
+        .arg("--max-columns")
+        .arg("240")
+        .arg("-g")
+        .arg("!node_modules")
+        .arg("-g")
+        .arg("!target")
+        .arg("-g")
+        .arg("!.git")
+        .arg("-g")
+        .arg("!dist");
+    if ic {
+        rg.arg("-i");
+    }
+    let rg_out = rg
+        .arg(pat)
+        .arg(&*search_path)
+        .current_dir(&root)
+        .output();
+
+    match rg_out {
+        Ok(output) if output.status.success() || output.status.code() == Some(1) => {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let trimmed = stdout.trim();
+            if trimmed.is_empty() {
+                return Ok("(no matches)".into());
+            }
+            let lines: Vec<&str> = trimmed.lines().take(120).collect();
+            let body = lines.join("\n");
+            let clipped = if trimmed.lines().count() > lines.len() {
+                format!("{body}\n… [truncated]")
+            } else {
+                body
+            };
+            Ok(clipped)
+        }
+        Ok(output) => {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("regex parse error") {
+                return Err(format!("invalid pattern for ripgrep: {stderr}"));
+            }
+            Err(if stderr.is_empty() {
+                "ripgrep failed".into()
+            } else {
+                stderr.trim().into()
+            })
+        }
+        Err(_) => grep_fallback(&root, &start, pat, ic),
+    }
+}
+
+#[tauri::command]
+pub async fn workspace_grep(
+    pattern: String,
+    path: Option<String>,
+    ignore_case: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace_grep_impl(pattern, path, ignore_case)
+    })
+    .await
+    .map_err(|e| format!("grep task failed: {e}"))?
+}
+
+fn grep_fallback(root: &Path, start: &Path, pattern: &str, ignore_case: bool) -> Result<String, String> {
+    let needle = if ignore_case {
+        pattern.to_ascii_lowercase()
+    } else {
+        pattern.to_string()
+    };
+    let mut lines_out: Vec<String> = Vec::new();
+    grep_fallback_dir(start, root, &needle, ignore_case, pattern, &mut lines_out, 120);
+    if lines_out.is_empty() {
+        Ok("(no matches; install ripgrep for regex — brew install ripgrep)".into())
+    } else {
+        Ok(lines_out.join("\n"))
+    }
+}
+
+fn grep_fallback_dir(
+    dir: &Path,
+    root: &Path,
+    needle: &str,
+    ignore_case: bool,
+    raw_pat: &str,
+    out: &mut Vec<String>,
+    limit: usize,
+) {
+    if out.len() >= limit {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= limit {
+            break;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && name != "." {
+            continue;
+        }
+        if path.is_dir() {
+            if matches!(name.as_str(), "node_modules" | "target" | "dist" | ".git") {
+                continue;
+            }
+            grep_fallback_dir(&path, root, needle, ignore_case, raw_pat, out, limit);
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(&path) {
+            let rel = rel_display(root, &path);
+            for (i, line) in text.lines().enumerate() {
+                if out.len() >= limit {
+                    break;
+                }
+                let hay = if ignore_case {
+                    line.to_ascii_lowercase()
+                } else {
+                    line.to_string()
+                };
+                if hay.contains(needle) || line.contains(raw_pat) {
+                    out.push(format!("{}:{}:{}", rel, i + 1, line));
+                }
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub fn workspace_search_files(query: String, path: Option<String>) -> Result<String, String> {
     let q = query.trim();

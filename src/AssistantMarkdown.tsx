@@ -4,13 +4,18 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
+import { FollowUpOfferTab } from "./FollowUpOfferTab";
+import { splitTrailingFollowUpOffer } from "./followUpOffer";
 
 type Props = {
   content: string;
   className?: string;
+  followUpOffers?: boolean;
+  followUpActive?: boolean;
+  onAcceptFollowUp?: (userMessage: string) => void;
 };
 
-const components: Components = {
+const markdownComponents: Components = {
   a: ({ href, children }) => (
     <a href={href} target="_blank" rel="noopener noreferrer">
       {children}
@@ -49,19 +54,51 @@ function normalizeAssistantMarkdown(content: string): string {
     .trimEnd();
 }
 
-export function AssistantMarkdown({ content, className }: Props) {
+export function AssistantMarkdown({
+  content,
+  className,
+  followUpOffers = false,
+  followUpActive = false,
+  onAcceptFollowUp,
+}: Props) {
   const normalized = normalizeAssistantMarkdown(content);
   if (!normalized.trim()) return null;
 
+  const canOffer = followUpOffers && onAcceptFollowUp;
+  const { body, offer } = canOffer
+    ? splitTrailingFollowUpOffer(normalized)
+    : { body: normalized, offer: null };
+
+  const showTab = Boolean(offer);
+
   return (
     <div className={["ade-markdown", className].filter(Boolean).join(" ")}>
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
-        components={components}
-      >
-        {normalized}
-      </ReactMarkdown>
+      {showTab ? (
+        <>
+          {body.trim() ? (
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm, remarkMath]}
+              rehypePlugins={[rehypeKatex]}
+              components={markdownComponents}
+            >
+              {body}
+            </ReactMarkdown>
+          ) : null}
+          <FollowUpOfferTab
+            offer={offer!}
+            active={followUpActive}
+            onSend={onAcceptFollowUp!}
+          />
+        </>
+      ) : (
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex]}
+          components={markdownComponents}
+        >
+          {normalized}
+        </ReactMarkdown>
+      )}
     </div>
   );
 }

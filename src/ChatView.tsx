@@ -1,5 +1,6 @@
 import { LayoutGroup, motion } from "motion/react";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { latestFollowUpInThread } from "./followUpOffer";
 
 const COMPOSER_LAYOUT_EASE = [0.22, 1, 0.36, 1] as const;
 const COMPOSER_LAYOUT_MS = 0.48;
@@ -30,6 +31,7 @@ type Props = {
   onMessageChange: (value: string) => void;
   onModelChange: (id: ModelId) => void;
   onSend: () => void;
+  onSendUserMessage?: (text: string) => void;
   workspacePath: string;
   onWorkspacePathPick: () => void;
   showTerminalPeek?: boolean;
@@ -51,26 +53,39 @@ export function ChatView({
   onMessageChange,
   onModelChange,
   onSend,
+  onSendUserMessage,
   workspacePath,
   onWorkspacePathPick,
   showTerminalPeek = false,
   runningTerminalCount = 0,
   onOpenTerminals,
 }: Props) {
+  const latestFollowUp = useMemo(
+    () => latestFollowUpInThread(messages, streamingTextPartId),
+    [messages, streamingTextPartId],
+  );
+
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentTrackRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pinnedToBottomRef = useRef(true);
   const prevMessageCountRef = useRef(0);
 
   const scrollPinThreshold = 96;
+  const scrollRafRef = useRef(0);
 
   const isNearBottom = (el: HTMLDivElement) =>
     el.scrollHeight - el.scrollTop - el.clientHeight <= scrollPinThreshold;
 
-  const scrollMessagesToBottom = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    el.scrollTop = el.scrollHeight;
+  const scheduleScrollToBottom = () => {
+    if (!pinnedToBottomRef.current) return;
+    if (scrollRafRef.current) return;
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = 0;
+      const el = scrollRef.current;
+      if (!el || !pinnedToBottomRef.current) return;
+      el.scrollTop = el.scrollHeight;
+    });
   };
 
   useEffect(() => {
@@ -88,36 +103,26 @@ export function ChatView({
     const grew = messages.length > prevMessageCountRef.current;
     prevMessageCountRef.current = messages.length;
 
-    if (grew) {
-      pinnedToBottomRef.current = true;
-      scrollMessagesToBottom();
-      return;
-    }
-    if (pinnedToBottomRef.current) scrollMessagesToBottom();
+    if (grew) pinnedToBottomRef.current = true;
+    scheduleScrollToBottom();
   }, [active, messages]);
 
   useEffect(() => {
-    if (!streamingTextPartId) return;
-    const el = scrollRef.current;
-    if (!el) return;
+    if (!active) return;
+    const track = contentTrackRef.current;
+    if (!track) return;
 
-    let raf = 0;
-    const tick = () => {
-      if (pinnedToBottomRef.current) scrollMessagesToBottom();
-      raf = requestAnimationFrame(tick);
-    };
-    raf = requestAnimationFrame(tick);
-
-    const mo = new MutationObserver(() => {
-      if (pinnedToBottomRef.current) scrollMessagesToBottom();
-    });
-    mo.observe(el, { childList: true, subtree: true, characterData: true });
-
+    scheduleScrollToBottom();
+    const ro = new ResizeObserver(() => scheduleScrollToBottom());
+    ro.observe(track);
     return () => {
-      cancelAnimationFrame(raf);
-      mo.disconnect();
+      ro.disconnect();
+      if (scrollRafRef.current) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = 0;
+      }
     };
-  }, [streamingTextPartId]);
+  }, [active, messages, streamingTextPartId]);
 
   useEffect(() => {
     if (!active) return;
@@ -137,6 +142,7 @@ export function ChatView({
         aria-live="polite"
         aria-label="Conversation"
       >
+        <div ref={contentTrackRef} className="chat-messages__track">
         {messages.map((msg) => (
           <article
             key={msg.id}
@@ -153,12 +159,15 @@ export function ChatView({
                 onRemoveTool={onRemoveTool}
                 onArchiveApproval={onArchiveApproval}
                 onCommandApproval={onCommandApproval}
+                onAcceptFollowUp={onSendUserMessage}
+                activeFollowUpPartId={latestFollowUp?.partId ?? null}
               />
             ) : (
               <div className="chat-msg__body">{msg.content}</div>
             )}
           </article>
         ))}
+        </div>
       </div>
 
       <motion.div

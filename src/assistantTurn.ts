@@ -1,5 +1,18 @@
 import { ADE_SYSTEM_PROMPT } from "./adeSystemPrompt";
+import { parseMentionTags } from "./mentionParse";
+import { shouldSearchWeb } from "./searchRouter";
+import {
+  WEB_SEARCH_INSTRUCTIONS,
+  buildThreadContext,
+  formatSearchContext,
+  runWebSearch,
+} from "./webSearchPipeline";
 import { runAgentToolByName, toolKindFromName } from "./agentToolRunner";
+import {
+  DISALLOWED_SEARCH_SHELL_MESSAGE,
+  isDisallowedSearchShell,
+} from "./searchShellPolicy";
+import { debugLog } from "./debugLog";
 import {
   isCommandAutoAllowed,
   setCommandAutoAllowed,
@@ -24,6 +37,7 @@ import {
   type ApiChatMessage,
   type ApiToolCall,
 } from "./modelApi";
+import { parseOfferFollowUpTool } from "./parseOfferFollowUpTool";
 import { openAiToolsForAde } from "./openaiToolSchemas";
 
 const MAX_TOOL_ROUNDS = 12;
@@ -40,12 +54,25 @@ type Params = {
   signal?: AbortSignal;
 };
 
-function uiMessagesToApi(thread: ChatMessage[]): ApiChatMessage[] {
-  const api: ApiChatMessage[] = [{ role: "system", content: ADE_SYSTEM_PROMPT }];
+function uiMessagesToApi(
+  thread: ChatMessage[],
+  opts?: { systemSuffix?: string; lastUserCleanText?: string },
+): ApiChatMessage[] {
+  let system = ADE_SYSTEM_PROMPT;
+  if (opts?.systemSuffix) {
+    system += opts.systemSuffix;
+  }
+  const api: ApiChatMessage[] = [{ role: "system", content: system }];
 
-  for (const msg of thread) {
+  for (let i = 0; i < thread.length; i += 1) {
+    const msg = thread[i]!;
     if (msg.role === "user") {
-      api.push({ role: "user", content: msg.content });
+      const isLastUser = !thread.slice(i + 1).some((m) => m.role === "user");
+      const content =
+        isLastUser && opts?.lastUserCleanText
+          ? opts.lastUserCleanText
+          : msg.content;
+      api.push({ role: "user", content });
       continue;
     }
     const text = msg.parts
@@ -81,18 +108,139 @@ export async function runAssistantTurn(params: Params) {
   const { chatId, assistantId, modelId, setChats, setStreamingTextPartId } =
     params;
 
-  let apiMessages = uiMessagesToApi(params.getMessages());
+  const thread = params.getMessages();
 
   try {
     const { apiKey } = assertModelReady(modelId);
     const model = resolveApiModel(modelId);
     const tools = openAiToolsForAde();
 
+    const lastUser = [...thread].reverse().find((m) => m.role === "user");
+    const rawUserText = lastUser?.role === "user" ? lastUser.content : "";
+    const mentionMeta = parseMentionTags(rawUserText);
+    const threadContext = buildThreadContext(thread);
+    const searchSeed = mentionMeta.cleanText || rawUserText;
+
+    let systemSuffix = "";
+
+    if (searchSeed) {
+      let gate = { search: false, query: "" };
+      try {
+        gate = await shouldSearchWeb(apiKey, searchSeed, threadContext);
+      } catch (gateErr) {
+        debugLog("warn", "search-gate", "gate failed", gateErr);
+      }
+      const doSearch = mentionMeta.forceWeb === true || gate.search;
+      if (doSearch) {
+        const query =
+          mentionMeta.forceWeb && !gate.search
+            ? searchSeed.slice(0, 400)
+            : gate.query || searchSeed;
+        const webToolId = newMessageId();
+        addToolPart(setChats, chatId, assistantId, {
+          type: "tool",
+          id: webToolId,
+          kind: "web_search",
+          path: query,
+          status: "running",
+        });
+
+        try {
+          const hits = await runWebSearch(query);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: markAssistantToolDone(
+                      c.messages,
+                      assistantId,
+                      webToolId,
+                    ),
+                  }
+                : c,
+            ),
+          );
+          systemSuffix = `\n\n${WEB_SEARCH_INSTRUCTIONS}\n\n${formatSearchContext(hits)}`;
+          debugLog("info", "web-pipeline", "injected search context", {
+            query,
+            hits: hits.length,
+          });
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: markAssistantToolDone(
+                      c.messages,
+                      assistantId,
+                      webToolId,
+                    ),
+                  }
+                : c,
+            ),
+          );
+          throw new Error(`Web search failed: ${message}`);
+        }
+      }
+    }
+
+    let apiMessages = uiMessagesToApi(thread, {
+      systemSuffix,
+      lastUserCleanText:
+        mentionMeta.cleanText && mentionMeta.cleanText !== rawUserText
+          ? mentionMeta.cleanText
+          : undefined,
+    });
+    let turnTextPartId: string | null = null;
+    let committedText = "";
+
+    const pushTurnText = (fullText: string) => {
+      if (!fullText) return;
+      if (!turnTextPartId) {
+        turnTextPartId = newMessageId();
+        setStreamingTextPartId(turnTextPartId);
+        setChats((prev) =>
+          prev.map((c) =>
+            c.id === chatId
+              ? {
+                  ...c,
+                  messages: appendAssistantPart(c.messages, assistantId, {
+                    type: "text",
+                    id: turnTextPartId!,
+                    content: fullText,
+                  }),
+                }
+              : c,
+          ),
+        );
+        return;
+      }
+      const id = turnTextPartId;
+      setStreamingTextPartId(id);
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: updateAssistantTextPart(
+                  c.messages,
+                  assistantId,
+                  id,
+                  fullText,
+                ),
+              }
+            : c,
+        ),
+      );
+    };
+
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
       if (params.signal?.aborted) return;
 
-      let textPartId: string | null = null;
-      let accumulated = "";
+      let roundText = "";
 
       const streamResult = await streamDeepseekChat({
         apiKey,
@@ -101,46 +249,25 @@ export async function runAssistantTurn(params: Params) {
         tools,
         signal: params.signal,
         onTextDelta: (delta) => {
-          accumulated += delta;
-          if (!textPartId) {
-            textPartId = newMessageId();
-            setStreamingTextPartId(textPartId);
-            setChats((prev) =>
-              prev.map((c) =>
-                c.id === chatId
-                  ? {
-                      ...c,
-                      messages: appendAssistantPart(c.messages, assistantId, {
-                        type: "text",
-                        id: textPartId!,
-                        content: accumulated,
-                      }),
-                    }
-                  : c,
-              ),
-            );
-            return;
-          }
-          const id = textPartId;
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId
-                ? {
-                    ...c,
-                    messages: updateAssistantTextPart(
-                      c.messages,
-                      assistantId,
-                      id,
-                      accumulated,
-                    ),
-                  }
-                : c,
-            ),
-          );
+          roundText += delta;
+          const fullText =
+            committedText && roundText
+              ? `${committedText}\n\n${roundText}`
+              : `${committedText}${roundText}`;
+          pushTurnText(fullText);
         },
       });
 
       setStreamingTextPartId(null);
+
+      const roundContent = roundText || streamResult.content || "";
+      if (roundContent.trim()) {
+        committedText =
+          committedText && roundContent
+            ? `${committedText}\n\n${roundContent}`
+            : committedText || roundContent;
+        pushTurnText(committedText);
+      }
 
       const assistantApi: ApiChatMessage = {
         role: "assistant",
@@ -148,22 +275,8 @@ export async function runAssistantTurn(params: Params) {
       };
 
       if (streamResult.toolCalls.length === 0) {
-        if (!textPartId && streamResult.content) {
-          const id = newMessageId();
-          setChats((prev) =>
-            prev.map((c) =>
-              c.id === chatId
-                ? {
-                    ...c,
-                    messages: appendAssistantPart(c.messages, assistantId, {
-                      type: "text",
-                      id,
-                      content: streamResult.content,
-                    }),
-                  }
-                : c,
-            ),
-          );
+        if (!turnTextPartId && streamResult.content?.trim()) {
+          pushTurnText(streamResult.content);
         }
         return;
       }
@@ -176,22 +289,86 @@ export async function runAssistantTurn(params: Params) {
       assistantApi.tool_calls = apiToolCalls;
       apiMessages = [...apiMessages, assistantApi];
 
+      let roundHadWorkspaceTools = false;
+
       for (const call of apiToolCalls) {
         if (params.signal?.aborted) return;
+
+        if (call.function.name === "offer_follow_up") {
+          const offer = parseOfferFollowUpTool(call.function.arguments);
+          if (offer) {
+            setChats((prev) =>
+              prev.map((c) =>
+                c.id === chatId
+                  ? {
+                      ...c,
+                      messages: appendAssistantPart(c.messages, assistantId, {
+                        type: "follow_up_offer",
+                        id: newMessageId(),
+                        question: offer.question,
+                        acceptMessage: offer.acceptMessage,
+                      }),
+                    }
+                  : c,
+              ),
+            );
+          }
+          apiMessages = [
+            ...apiMessages,
+            {
+              role: "tool",
+              tool_call_id: call.id,
+              content: offer
+                ? "Tab follow-up registered for the user."
+                : "Error: offer_follow_up requires question ending with ?",
+            },
+          ];
+          continue;
+        }
+
+        roundHadWorkspaceTools = true;
 
         const toolUiId = newMessageId();
         let path = ".";
         let parsed: {
           path?: string;
+          pattern?: string;
+          new_name?: string;
+          from?: string;
+          to?: string;
           command?: string;
           title?: string;
           terminal_id?: string;
           close_all?: boolean;
           reason?: string;
+          url?: string;
+          query?: string;
         } = {};
         try {
           parsed = JSON.parse(call.function.arguments) as typeof parsed;
           if (
+            call.function.name === "web_fetch" &&
+            typeof parsed.url === "string"
+          ) {
+            path = parsed.url.trim();
+          } else if (
+            call.function.name === "grep" &&
+            typeof parsed.pattern === "string"
+          ) {
+            path = parsed.pattern.trim();
+          } else if (
+            call.function.name === "rename_file" &&
+            typeof parsed.path === "string" &&
+            typeof parsed.new_name === "string"
+          ) {
+            path = `${parsed.path} → ${parsed.new_name.trim()}`;
+          } else if (
+            call.function.name === "move_file" &&
+            typeof parsed.from === "string" &&
+            typeof parsed.to === "string"
+          ) {
+            path = `${parsed.from} → ${parsed.to.trim()}`;
+          } else if (
             call.function.name === "terminal_exec" &&
             typeof parsed.command === "string"
           ) {
@@ -230,10 +407,22 @@ export async function runAssistantTurn(params: Params) {
           typeof parsed.terminal_id === "string" &&
           parsed.terminal_id.trim().length > 0;
 
+        if (
+          call.function.name === "terminal_exec" &&
+          command &&
+          isDisallowedSearchShell(command)
+        ) {
+          result = {
+            ok: false,
+            error: DISALLOWED_SEARCH_SHELL_MESSAGE,
+          };
+        }
+
         const needsApproval =
           call.function.name === "terminal_exec" &&
           !useInteractive &&
           !!command &&
+          !result &&
           !isCommandAutoAllowed();
 
         const wentThroughApproval = needsApproval;
@@ -336,6 +525,8 @@ export async function runAssistantTurn(params: Params) {
           },
         ];
       }
+
+      if (!roundHadWorkspaceTools) return;
     }
 
     appendErrorPart(
@@ -347,6 +538,7 @@ export async function runAssistantTurn(params: Params) {
   } catch (err) {
     setStreamingTextPartId(null);
     const message = err instanceof Error ? err.message : String(err);
+    debugLog("error", "assistant", "turn failed", message);
     appendErrorPart(setChats, chatId, assistantId, message);
   }
 }
@@ -357,6 +549,7 @@ function appendErrorPart(
   assistantId: string,
   message: string,
 ) {
+  debugLog("warn", "assistant", message);
   setChats((prev) =>
     prev.map((c) =>
       c.id === chatId

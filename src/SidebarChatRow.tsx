@@ -130,7 +130,10 @@ export function SidebarChatRow({
             type="button"
             role="menuitem"
             className="dropdown-menu-item dropdown-menu-item--danger"
-            onClick={onDelete}
+            onClick={(e) => {
+              e.stopPropagation();
+              void onDelete();
+            }}
           >
             <HugeiconsIcon icon={Delete02Icon} size={16} strokeWidth={2} />
             Delete

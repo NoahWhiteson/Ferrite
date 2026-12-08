@@ -67,6 +67,49 @@ const PARAMS: Record<string, Record<string, unknown>> = {
     required: ["query"],
     additionalProperties: false,
   },
+  grep: {
+    type: "object",
+    properties: {
+      pattern: {
+        type: "string",
+        description: "Regex or literal pattern (ripgrep)",
+      },
+      path: {
+        type: "string",
+        description: "File or directory under workspace root (default: whole project)",
+      },
+      ignore_case: {
+        type: "boolean",
+        description: "Case-insensitive match",
+      },
+    },
+    required: ["pattern"],
+    additionalProperties: false,
+  },
+  rename_file: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Existing file or folder" },
+      new_name: {
+        type: "string",
+        description: "New base name only (no slashes)",
+      },
+    },
+    required: ["path", "new_name"],
+    additionalProperties: false,
+  },
+  move_file: {
+    type: "object",
+    properties: {
+      from: { type: "string", description: "Source path relative to workspace" },
+      to: {
+        type: "string",
+        description: "Destination path relative to workspace",
+      },
+    },
+    required: ["from", "to"],
+    additionalProperties: false,
+  },
   create_terminal: {
     type: "object",
     properties: {
@@ -106,6 +149,21 @@ const PARAMS: Record<string, Record<string, unknown>> = {
     required: ["command", "reason"],
     additionalProperties: false,
   },
+  web_fetch: {
+    type: "object",
+    properties: {
+      url: {
+        type: "string",
+        description: "Public http(s) URL to GET",
+      },
+      max_chars: {
+        type: "number",
+        description: "Optional max characters of text to return",
+      },
+    },
+    required: ["url"],
+    additionalProperties: false,
+  },
   close_terminal: {
     type: "object",
     properties: {
@@ -124,8 +182,8 @@ const PARAMS: Record<string, Record<string, unknown>> = {
 };
 
 export function openAiToolsForAde(): OpenAiTool[] {
-  return BASIC_AGENT_TOOLS.map((tool) => ({
-    type: "function",
+  const workspace = BASIC_AGENT_TOOLS.map((tool) => ({
+    type: "function" as const,
     function: {
       name: tool.name,
       description: tool.description,
@@ -135,4 +193,33 @@ export function openAiToolsForAde(): OpenAiTool[] {
       },
     },
   }));
+
+  return [
+    ...workspace,
+    {
+      type: "function",
+      function: {
+        name: "offer_follow_up",
+        description:
+          "Register one closing yes/no question the user can accept with Tab. Call at most once per assistant reply when suggesting a concrete next step.",
+        parameters: {
+          type: "object",
+          properties: {
+            question: {
+              type: "string",
+              description:
+                "Short permission question shown in chat; must end with ?",
+            },
+            on_accept: {
+              type: "string",
+              description:
+                "Optional exact user message sent when they press Tab (default: a short yes)",
+            },
+          },
+          required: ["question"],
+          additionalProperties: false,
+        },
+      },
+    },
+  ];
 }

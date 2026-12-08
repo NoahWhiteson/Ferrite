@@ -23,7 +23,10 @@ tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "cookies", "blocking", "gzip", "brotli", "deflate"] }
+regex = "1"
+url = "2"
+urlencoding = "2"
 base64 = "0.22"
 portable-pty = "0.9"
 uuid = { version = "1", features = ["v4"] }

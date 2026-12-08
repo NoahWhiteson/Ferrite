@@ -8,7 +8,11 @@ import {
   FileSearchIcon,
   FileViewIcon,
   Folder01Icon,
+  FolderFileStorageIcon,
+  GlobeIcon,
   PlayIcon,
+  Search01Icon,
+  TextIcon,
 } from "@hugeicons/core-free-icons";
 
 /** File / workspace tools the agent can invoke (UI + future backend). */
@@ -19,9 +23,14 @@ export const TOOL_ACTION_KINDS = [
   "delete",
   "list",
   "search",
+  "grep",
+  "rename",
+  "move",
   "terminal_create",
   "terminal_exec",
   "terminal_close",
+  "web_fetch",
+  "web_search",
 ] as const;
 
 export type ToolActionKind = (typeof TOOL_ACTION_KINDS)[number];
@@ -62,7 +71,29 @@ export const BASIC_AGENT_TOOLS: AgentToolDefinition[] = [
   {
     kind: "search",
     name: "search_files",
-    description: "Search file contents or names under a path.",
+    description: "Search file contents or names in the workspace (not the public web).",
+  },
+  {
+    kind: "grep",
+    name: "grep",
+    description:
+      "Ripgrep-style search in the workspace (regex). Returns path:line:content hits. Uses ripgrep when installed.",
+  },
+  {
+    kind: "rename",
+    name: "rename_file",
+    description: "Rename a file or folder in place (new name only, same directory).",
+  },
+  {
+    kind: "move",
+    name: "move_file",
+    description: "Move or rename a file/folder to a new relative path (creates parent dirs).",
+  },
+  {
+    kind: "web_fetch",
+    name: "web_fetch",
+    description:
+      "GET a public https URL (HTML→text). Search phrases and duckduckgo.com/?q= URLs are resolved to search results, not raw SERP HTML.",
   },
   {
     kind: "terminal_create",
@@ -94,12 +125,29 @@ const META: Record<
   delete: { verb: "Delete", icon: FileMinusIcon },
   list: { verb: "List", icon: Folder01Icon },
   search: { verb: "Search", icon: FileSearchIcon },
+  grep: { verb: "Grep", icon: TextIcon },
+  rename: { verb: "Rename", icon: FileEditIcon },
+  move: { verb: "Move", icon: FolderFileStorageIcon },
+  web_fetch: { verb: "Fetch", icon: GlobeIcon },
+  web_search: { verb: "Web search", icon: Search01Icon },
   terminal_create: { verb: "Terminal", icon: ComputerTerminal01Icon },
   terminal_exec: { verb: "Run", icon: PlayIcon },
   terminal_close: { verb: "Close terminal", icon: Cancel01Icon },
 };
 
 export function toolActionLabel(kind: ToolActionKind, path: string): string {
+  if (kind === "grep") {
+    return `Grep — ${path}`;
+  }
+  if (kind === "rename" || kind === "move") {
+    return path;
+  }
+  if (kind === "web_search") {
+    return `Web search — ${path}`;
+  }
+  if (kind === "web_fetch") {
+    return `Fetch ${path}`;
+  }
   if (kind === "terminal_create" && path) {
     return `Terminal — ${path}`;
   }
