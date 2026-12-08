@@ -14,6 +14,7 @@ import {
   Cancel01Icon,
   ComputerTerminal01Icon,
   File01Icon,
+  FloorPlanIcon,
   SentIcon,
 } from "@hugeicons/core-free-icons";
 import { canPickWorkspaceFolder } from "./workspaceLocation";
@@ -61,6 +62,8 @@ type Props = {
   onWorkspacePathPick: () => void;
   openTerminalCount?: number;
   onOpenTerminals?: () => void;
+  hasPlan?: boolean;
+  onOpenPlan?: () => void;
   chatTitle?: string;
 };
 
@@ -92,6 +95,8 @@ export function ChatView({
   onWorkspacePathPick,
   openTerminalCount = 0,
   onOpenTerminals,
+  hasPlan = false,
+  onOpenPlan,
   chatTitle = "Chat",
 }: Props) {
   const latestFollowUp = useMemo(
@@ -180,25 +185,40 @@ export function ChatView({
 
   return (
     <LayoutGroup id="chat-view">
+    <div className="chat-view-shell">
+      {hasPlan || openTerminalCount > 0 ? (
+        <div className="chat-chrome-chips">
+          {hasPlan ? (
+            <button
+              type="button"
+              className="chat-chrome-chip"
+              aria-label="Open plan"
+              onClick={() => onOpenPlan?.()}
+            >
+              <HugeiconsIcon icon={FloorPlanIcon} size={16} strokeWidth={2} />
+            </button>
+          ) : null}
+          {openTerminalCount > 0 ? (
+            <button
+              type="button"
+              className="chat-chrome-chip"
+              aria-label={`Open ${openTerminalCount} terminal${openTerminalCount === 1 ? "" : "s"}`}
+              onClick={() => onOpenTerminals?.()}
+            >
+              <HugeiconsIcon
+                icon={ComputerTerminal01Icon}
+                size={16}
+                strokeWidth={2}
+              />
+              <span className="chat-chrome-chip__count">{openTerminalCount}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     <motion.div
       layoutRoot
       className={`chat-layout${active ? " chat-layout--active" : " chat-layout--idle"}`}
     >
-      {openTerminalCount > 0 ? (
-        <button
-          type="button"
-          className="chat-terminal-chip"
-          aria-label={`Open ${openTerminalCount} terminal${openTerminalCount === 1 ? "" : "s"}`}
-          onClick={() => onOpenTerminals?.()}
-        >
-          <HugeiconsIcon
-            icon={ComputerTerminal01Icon}
-            size={16}
-            strokeWidth={2}
-          />
-          <span className="chat-terminal-chip__count">{openTerminalCount}</span>
-        </button>
-      ) : null}
       <h1 className="headline chat-headline">What do you want to build today?</h1>
 
       <div className="chat-conversation">
@@ -423,6 +443,7 @@ export function ChatView({
       </div>
       </div>
     </motion.div>
+    </div>
     </LayoutGroup>
   );
 }

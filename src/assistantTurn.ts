@@ -31,8 +31,10 @@ import {
   markAssistantToolDone,
   newMessageId,
   removeAssistantTextPart,
+  updateAssistantToolPart,
   updateAssistantTextPart,
   updateCommandApprovalPart,
+  finalizeAssistantPlanIfDraft,
   updatePlanOfferPart,
   upsertAssistantPlanPart,
   type AssistantToolPart,
@@ -62,6 +64,10 @@ import {
 import type { StreamToolCallAccum } from "./chatCompletionsStream";
 import { persistPlanMarkdown, PLAN_FILE_RELATIVE } from "./planFile";
 import { isPlanWriteUnlocked } from "./planParts";
+import {
+  planToolDoneLabel,
+  planToolStatusFromMarkdown,
+} from "./planWritingStatus";
 import { waitForPlanOffer } from "./planOffer";
 import { openAiToolsForAde } from "./openaiToolSchemas";
 import { getMaxToolRoundsCap } from "./settingsGeneral";
@@ -127,6 +133,11 @@ export async function runAssistantTurn(params: Params) {
     if (params.signal?.aborted) return;
     recordUsageOutput(modelId, sessionOutputText);
   };
+
+  let planPartId: string | null = null;
+  let planToolUiId: string | null = null;
+  let planDraftTitle = "";
+  let lastPlanMarkdown = "";
 
   try {
     const chatAuth = await resolveChatCompletionAuth(modelId);
@@ -308,14 +319,93 @@ export async function runAssistantTurn(params: Params) {
       );
     };
 
-    let planPartId: string | null = null;
+    let planCompleteChatAnnounced = false;
     let planWriteApproved = isPlanWriteUnlocked(params.getMessages());
+
+    const announcePlanCompleteInChat = (title: string) => {
+      if (planCompleteChatAnnounced) return;
+      planCompleteChatAnnounced = true;
+      const safeTitle = title.trim() || "Project plan";
+      const text = `I wrote the plan **${safeTitle}** in the Plan panel and saved it to \`${PLAN_FILE_RELATIVE}\` in this chat folder. Open it on the right when you are ready, then press **Build It!** to have me implement it step by step.`;
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: appendAssistantPart(c.messages, assistantId, {
+                  type: "text",
+                  id: newMessageId(),
+                  content: text,
+                }),
+              }
+            : c,
+        ),
+      );
+      noteAssistantOutput(text);
+    };
+
+    const syncPlanToolStatus = (markdown: string) => {
+      lastPlanMarkdown = markdown;
+      const path = planToolStatusFromMarkdown(markdown);
+      markInferenceActive();
+      if (!planToolUiId) {
+        planToolUiId = newMessageId();
+        addToolPart(setChats, chatId, assistantId, {
+          type: "tool",
+          id: planToolUiId,
+          kind: "plan",
+          path,
+          status: "running",
+        });
+        return;
+      }
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: updateAssistantToolPart(
+                  c.messages,
+                  assistantId,
+                  planToolUiId!,
+                  { path },
+                ),
+              }
+            : c,
+        ),
+      );
+    };
+
+    const finishPlanTool = () => {
+      if (!planToolUiId) return;
+      const toolId = planToolUiId;
+      const path = planToolDoneLabel(lastPlanMarkdown);
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          const withPath = updateAssistantToolPart(
+            c.messages,
+            assistantId,
+            toolId,
+            { path },
+          );
+          return {
+            ...c,
+            messages: markAssistantToolDone(withPath, assistantId, toolId),
+          };
+        }),
+      );
+    };
 
     const pushPlanDraft = (draft: ParsedWritePlan) => {
       if (!planWriteApproved) return;
       if (!planPartId) planPartId = newMessageId();
-      if (draft.markdown.trim()) {
-        void persistPlanMarkdown(draft.markdown, draft.title);
+      const title =
+        draft.title.trim() || planDraftTitle.trim() || "Project plan";
+      if (!planDraftTitle.trim()) planDraftTitle = title;
+      const markdown = draft.markdown;
+      if (markdown.trim()) {
+        void persistPlanMarkdown(markdown, title);
       }
       setChats((prev) =>
         prev.map((c) =>
@@ -327,9 +417,9 @@ export async function runAssistantTurn(params: Params) {
                   assistantId,
                   planPartId!,
                   {
-                    title: draft.title,
+                    title,
                     emoji: draft.emoji,
-                    markdown: draft.markdown,
+                    markdown,
                     status: draft.complete ? "ready" : "writing",
                   },
                 ),
@@ -337,12 +427,13 @@ export async function runAssistantTurn(params: Params) {
             : c,
         ),
       );
+      syncPlanToolStatus(markdown);
       params.onPlanPanelOpen?.();
     };
 
     const onWritePlanStreamArgs = (argsJson: string) => {
       if (!planWriteApproved) return;
-      const partial = parsePartialWritePlanTool(argsJson);
+      const partial = parsePartialWritePlanTool(argsJson, planDraftTitle);
       if (partial) pushPlanDraft(partial);
     };
 
@@ -494,6 +585,8 @@ export async function runAssistantTurn(params: Params) {
           );
           if (decision === "accept") {
             planWriteApproved = true;
+            planDraftTitle = parsed.topic;
+            syncPlanToolStatus("");
             pushPlanDraft({
               title: parsed.topic,
               emoji: "📋",
@@ -542,6 +635,10 @@ export async function runAssistantTurn(params: Params) {
             continue;
           }
           pushPlanDraft(parsed);
+          if (parsed.complete) {
+            finishPlanTool();
+            announcePlanCompleteInChat(parsed.title);
+          }
           const savedNote = parsed.markdown.trim()
             ? ` Also saved to ${PLAN_FILE_RELATIVE} in this chat folder.`
             : "";
@@ -551,7 +648,7 @@ export async function runAssistantTurn(params: Params) {
               role: "tool",
               tool_call_id: call.id,
               content: parsed.complete
-                ? `Plan saved in the Plan panel.${savedNote} Wait for the user to press Build It! before large implementation.`
+                ? `Plan saved in the Plan panel.${savedNote} ADE posted a short completion message in chat for the user. Do not repeat that announcement — wait for Build It! before large implementation.`
                 : `Plan panel updated.${savedNote} Call write_plan again with more content or complete:true when finished.`,
             },
           ];
@@ -1003,6 +1100,53 @@ export async function runAssistantTurn(params: Params) {
     debugLog("error", "assistant", "turn failed", message);
     appendErrorPart(setChats, chatId, assistantId, message);
   } finally {
+    const finalizePlanId = planPartId;
+    if (finalizePlanId && !params.signal?.aborted) {
+      setChats((prev) =>
+        prev.map((c) =>
+          c.id === chatId
+            ? {
+                ...c,
+                messages: finalizeAssistantPlanIfDraft(
+                  c.messages,
+                  assistantId,
+                  finalizePlanId,
+                ),
+              }
+            : c,
+        ),
+      );
+    }
+    if (planToolUiId && !params.signal?.aborted) {
+      const toolId = planToolUiId;
+      const path = planToolDoneLabel(lastPlanMarkdown);
+      setChats((prev) =>
+        prev.map((c) => {
+          if (c.id !== chatId) return c;
+          const assistant = c.messages.find(
+            (m) => m.role === "assistant" && m.id === assistantId,
+          );
+          const toolPart =
+            assistant?.role === "assistant"
+              ? assistant.parts.find(
+                  (p): p is AssistantToolPart =>
+                    p.type === "tool" && p.id === toolId,
+                )
+              : undefined;
+          if (!toolPart || toolPart.status === "done") return c;
+          const withPath = updateAssistantToolPart(
+            c.messages,
+            assistantId,
+            toolId,
+            { path },
+          );
+          return {
+            ...c,
+            messages: markAssistantToolDone(withPath, assistantId, toolId),
+          };
+        }),
+      );
+    }
     flushUsageOutput();
   }
 }

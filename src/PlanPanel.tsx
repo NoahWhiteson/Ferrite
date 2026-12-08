@@ -21,14 +21,16 @@ export function PlanPanel({
 }: Props) {
   if (!open || !plan) return null;
 
-  const ready = plan.status === "ready";
-  const writing = plan.status === "writing" || (inferenceRunning && !ready);
+  const hasBody = !!plan.markdown.trim();
+  const ready =
+    plan.status === "ready" || (!inferenceRunning && hasBody);
+  const liveDraft = plan.status === "writing" && inferenceRunning;
   const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!writing || !bodyRef.current) return;
+    if (!liveDraft || !bodyRef.current) return;
     bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
-  }, [plan.markdown, writing]);
+  }, [plan.markdown, liveDraft]);
 
   return (
     <aside className="plan-dock" aria-label="Project plan">
@@ -53,17 +55,10 @@ export function PlanPanel({
           {plan.markdown.trim() ? (
             <AssistantMarkdown
               content={plan.markdown}
-              className={`ade-markdown plan-dock__markdown${writing ? " plan-dock__markdown--live" : ""}`}
+              className={`ade-markdown plan-dock__markdown${liveDraft ? " plan-dock__markdown--live" : ""}`}
             />
-          ) : (
-            <p className="plan-dock__placeholder">
-              {writing ? "Writing plan…" : "Plan is taking shape…"}
-            </p>
-          )}
+          ) : null}
           <div className="plan-dock__tail">
-            {writing && !ready ? (
-              <span className="plan-dock__status">Writing plan…</span>
-            ) : null}
             {ready && !plan.built ? (
               <button
                 type="button"

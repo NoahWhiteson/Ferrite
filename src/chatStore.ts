@@ -154,6 +154,23 @@ export function updateAssistantTextPart(
   });
 }
 
+export function updateAssistantToolPart(
+  messages: ChatMessage[],
+  assistantId: string,
+  partId: string,
+  patch: Partial<Pick<AssistantToolPart, "path" | "status">>,
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.id !== assistantId) return m;
+    return {
+      ...m,
+      parts: m.parts.map((p) =>
+        p.type === "tool" && p.id === partId ? { ...p, ...patch } : p,
+      ),
+    };
+  });
+}
+
 export function markAssistantToolDone(
   messages: ChatMessage[],
   assistantId: string,
@@ -227,6 +244,26 @@ export function upsertAssistantPlanPart(
       ...patch,
     };
     return { ...m, parts: [...m.parts, part] };
+  });
+}
+
+/** After the assistant turn ends, promote draft plans that have body text. */
+export function finalizeAssistantPlanIfDraft(
+  messages: ChatMessage[],
+  assistantId: string,
+  planId: string,
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.id !== assistantId) return m;
+    return {
+      ...m,
+      parts: m.parts.map((p) => {
+        if (p.type !== "plan" || p.id !== planId) return p;
+        if (p.status === "ready" || p.built) return p;
+        if (!p.markdown.trim()) return p;
+        return { ...p, status: "ready" as PlanStatus };
+      }),
+    };
   });
 }
 

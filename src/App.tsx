@@ -1115,9 +1115,15 @@ export default function App() {
                     workspacePath={workspacePath}
                     onWorkspacePathPick={() => void handleWorkspacePathPick()}
                     openTerminalCount={
-                      settingsTab ? 0 : terminals.runningCount
+                      settingsTab || showPlanDock ? 0 : terminals.runningCount
                     }
                     onOpenTerminals={terminals.openPanel}
+                    hasPlan={
+                      !settingsTab &&
+                      !showPlanDock &&
+                      (!!activePlan || planPanelAwaiting)
+                    }
+                    onOpenPlan={() => setPlanPanelOpen(true)}
                     chatTitle={activeChat?.title ?? "New chat"}
                   />
                 </div>

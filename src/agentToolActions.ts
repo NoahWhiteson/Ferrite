@@ -8,6 +8,7 @@ import {
   FileMinusIcon,
   FileSearchIcon,
   FileViewIcon,
+  FloorPlanIcon,
   Folder01Icon,
   FolderFileStorageIcon,
   GlobeIcon,
@@ -257,7 +258,7 @@ const META: Record<
   chat_cleanup: { verb: "Remove chats", icon: Chat01Icon },
   skill_list: { verb: "Skills", icon: Folder01Icon },
   skill_use: { verb: "Use skill", icon: FileViewIcon },
-  plan: { verb: "Plan", icon: FileViewIcon },
+  plan: { verb: "Plan", icon: FloorPlanIcon },
 };
 
 export function toolActionLabel(kind: ToolActionKind, path: string): string {
@@ -310,7 +311,7 @@ export function toolActionLabel(kind: ToolActionKind, path: string): string {
     return path || "Skill";
   }
   if (kind === "plan") {
-    return path || "Plan";
+    return path || "Writing plan";
   }
   return `${META[kind].verb} ${path}`;
 }

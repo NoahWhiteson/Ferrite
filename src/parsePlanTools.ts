@@ -61,18 +61,26 @@ function extractPartialJsonStringField(
 /** Parse full or in-progress streamed tool JSON for write_plan. */
 export function parsePartialWritePlanTool(
   argsJson: string,
+  fallbackTitle = "",
 ): ParsedWritePlan | null {
   const trimmed = argsJson.trim();
   if (!trimmed) return null;
   const full = parseWritePlanTool(trimmed);
   if (full) return full;
-  const title = extractPartialJsonStringField(trimmed, "title")?.trim() ?? "";
-  if (!title) return null;
+  let title = extractPartialJsonStringField(trimmed, "title")?.trim() ?? "";
+  const markdown = extractPartialJsonStringField(trimmed, "markdown");
+  if (!title) title = fallbackTitle.trim();
+  if (!title && markdown == null) return null;
+  if (!title) title = fallbackTitle.trim() || "Project plan";
   const emoji =
     extractPartialJsonStringField(trimmed, "emoji")?.trim() || "📋";
-  const markdown = extractPartialJsonStringField(trimmed, "markdown") ?? "";
   const complete = /"complete"\s*:\s*true\b/.test(trimmed);
-  return { title, emoji, markdown, complete };
+  return {
+    title,
+    emoji,
+    markdown: markdown ?? "",
+    complete,
+  };
 }
 
 export function parseWritePlanTool(argsJson: string): ParsedWritePlan | null {
