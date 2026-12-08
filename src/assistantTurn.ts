@@ -331,6 +331,10 @@ export async function runAssistantTurn(params: Params) {
           query?: string;
           chat_id?: string;
           chat_ids?: string[];
+          message?: string;
+          target?: string;
+          staged?: boolean;
+          content?: string;
         } = {};
         try {
           parsed = JSON.parse(call.function.arguments) as typeof parsed;
@@ -360,6 +364,27 @@ export async function runAssistantTurn(params: Params) {
             typeof parsed.chat_id === "string"
           ) {
             path = parsed.chat_id.trim();
+          } else if (call.function.name === "search_chats") {
+            path =
+              typeof parsed.query === "string" ? parsed.query.trim() : "chats";
+          } else if (
+            call.function.name === "glob_files" &&
+            typeof parsed.pattern === "string"
+          ) {
+            path = parsed.pattern.trim();
+          } else if (
+            call.function.name === "git_commit" &&
+            typeof parsed.message === "string"
+          ) {
+            path = parsed.message.trim();
+          } else if (call.function.name === "run_make") {
+            const t =
+              typeof parsed.target === "string" ? parsed.target.trim() : "";
+            path = t ? `make ${t}` : "make";
+          } else if (call.function.name === "get_workspace_info") {
+            path = "info";
+          } else if (call.function.name === "read_terminal") {
+            path = parsed.terminal_id?.trim() || "latest";
           } else if (call.function.name === "cleanup_chats") {
             const n = Array.isArray(parsed.chat_ids)
               ? parsed.chat_ids.filter((id) => typeof id === "string").length
@@ -480,12 +505,39 @@ export async function runAssistantTurn(params: Params) {
           approvalDestructive = chatApprovalDestructive("cleanup_chats", parsed);
         }
 
-        const needsTerminalApproval =
-          call.function.name === "terminal_exec" &&
-          !useInteractive &&
-          !!command &&
+        const makeTarget =
+          typeof parsed.target === "string" ? parsed.target.trim() : "";
+        const makeCommand = makeTarget ? `make ${makeTarget}` : "make";
+        const commitMessage =
+          typeof parsed.message === "string" ? parsed.message.trim() : "";
+
+        if (call.function.name === "run_make") {
+          approvalCommand = makeCommand;
+        } else if (call.function.name === "git_commit" && commitMessage) {
+          approvalCommand = `git commit -m ${JSON.stringify(commitMessage)}`;
+        }
+
+        const execStyleApprovalFlags =
+          call.function.name === "git_commit"
+            ? { destructive: toolRisk.destructive, requiresApproval: true }
+            : call.function.name === "run_make"
+              ? toolRisk
+              : toolRisk;
+
+        const needsExecStyleApproval =
           !result &&
-          terminalExecNeedsApproval(toolRisk, isCommandAutoAllowed());
+          ((call.function.name === "terminal_exec" &&
+            !useInteractive &&
+            !!command) ||
+            call.function.name === "run_make" ||
+            (call.function.name === "git_commit" && !!commitMessage));
+
+        const needsTerminalApproval =
+          needsExecStyleApproval &&
+          terminalExecNeedsApproval(
+            execStyleApprovalFlags,
+            isCommandAutoAllowed(),
+          );
 
         const needsChatApproval =
           ((call.function.name === "rename_chat" && !!chatIdArg) ||

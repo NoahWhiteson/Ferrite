@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use similar::TextDiff;
 use std::sync::Mutex;
 
 use crate::projects::resolve_path_string;
@@ -560,4 +562,149 @@ pub fn workspace_attachment_pdf_text(
         out.push(ch);
     }
     Ok(out)
+}
+
+fn should_skip_rel_path(rel: &str) -> bool {
+    rel.split('/').any(|seg| {
+        seg == "node_modules"
+            || seg == "target"
+            || seg == "dist"
+            || seg == ".git"
+            || seg == ".ade"
+    })
+}
+
+fn run_git(args: &[&str], strict: bool) -> Result<String, String> {
+    let cwd = workspace_root()?;
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(&cwd)
+        .output()
+        .map_err(|e| format!("Failed to run git: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let code = output.status.code().unwrap_or(-1);
+    let mut combined = String::new();
+    if !stdout.is_empty() {
+        combined.push_str(stdout.as_ref());
+    }
+    if !stderr.is_empty() {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(stderr.as_ref());
+    }
+    if combined.trim().is_empty() {
+        combined = format!("(exit {code}, no output)");
+    } else if code != 0 {
+        combined.push_str(&format!("\n\n[git exit {code}]"));
+    }
+    if strict && code != 0 {
+        return Err(combined);
+    }
+    Ok(combined)
+}
+
+#[tauri::command]
+pub fn workspace_glob_files(pattern: String, path: Option<String>) -> Result<String, String> {
+    let root = workspace_root()?;
+    let base = match path.as_deref() {
+        Some(p) if !p.trim().is_empty() => resolve_under_workspace(p)?,
+        _ => root.clone(),
+    };
+    let pat = pattern.trim();
+    if pat.is_empty() {
+        return Err("pattern is required".into());
+    }
+    let glob_str = if pat.contains('*') || pat.contains('?') {
+        if pat.contains('/') || pat.contains('\\') {
+            let joined = base.join(pat);
+            joined.to_string_lossy().into_owned()
+        } else {
+            format!("{}/**/{}", base.to_string_lossy(), pat)
+        }
+    } else {
+        format!("{}/**/{}", base.to_string_lossy(), pat)
+    };
+    let mut matches: Vec<String> = Vec::new();
+    for entry in glob::glob(&glob_str).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?;
+        if !path.starts_with(&root) {
+            continue;
+        }
+        let rel = rel_display(&root, &path);
+        if should_skip_rel_path(&rel) {
+            continue;
+        }
+        if path.is_file() {
+            matches.push(rel);
+        }
+        if matches.len() >= 500 {
+            break;
+        }
+    }
+    matches.sort();
+    if matches.is_empty() {
+        Ok("No files matched.".into())
+    } else {
+        Ok(matches.join("\n"))
+    }
+}
+
+#[tauri::command]
+pub fn workspace_diff_file(path: String, content: String) -> Result<String, String> {
+    let p = resolve_under_workspace(path.trim())?;
+    let old = if p.is_file() {
+        fs::read_to_string(&p).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let new = content;
+    if old == new {
+        return Ok("(no changes)".into());
+    }
+    let diff = TextDiff::from_lines(&old, &new);
+    let unified = diff
+        .unified_diff()
+        .context_radius(3)
+        .header(&format!("a/{}", path.trim()), &format!("b/{}", path.trim()))
+        .to_string();
+    Ok(unified)
+}
+
+#[tauri::command]
+pub fn workspace_git_status() -> Result<String, String> {
+    run_git(&["status", "-sb"], false)
+}
+
+#[tauri::command]
+pub fn workspace_git_diff(
+    path: Option<String>,
+    staged: Option<bool>,
+) -> Result<String, String> {
+    let mut args: Vec<&str> = vec!["diff"];
+    if staged.unwrap_or(false) {
+        args.push("--staged");
+    }
+    let path_owned;
+    if let Some(p) = path.as_deref() {
+        if !p.trim().is_empty() {
+            path_owned = p.trim().to_string();
+            args.push("--");
+            args.push(path_owned.as_str());
+        }
+    }
+    run_git(&args, false)
+}
+
+#[tauri::command]
+pub fn workspace_git_commit(message: String, add_all: Option<bool>) -> Result<String, String> {
+    let msg = message.trim();
+    if msg.is_empty() {
+        return Err("commit message is required".into());
+    }
+    if add_all.unwrap_or(true) {
+        let _ = run_git(&["add", "-A"], false);
+    }
+    run_git(&["commit", "-m", msg], true)
 }

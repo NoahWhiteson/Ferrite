@@ -317,7 +317,7 @@ struct BraveApiResponse {
 }
 
 fn wiki_user_agent() -> &'static str {
-    "FerriteADE/0.1.0 (desktop app; https://github.com/noahw/ade)"
+    "Ferrite/0.1.0 (desktop app; https://github.com/NoahWhiteson/Ferrite)"
 }
 
 fn search_wikipedia(client: &Client, query: &str, max: usize) -> Option<Vec<SearchHit>> {

@@ -11,9 +11,12 @@ import { focusTerminalPanel } from "./terminalUiBridge";
 import {
   cleanupChatsByAgent,
   deleteChatByAgent,
+  formatWorkspaceInfoForAgent,
+  getWorkspaceInfoForAgent,
   listChatsForAgent,
   readChatForAgent,
   renameChatByAgent,
+  searchChatsForAgent,
 } from "./chatAgentBridge";
 import { countLineChanges } from "./fileLineStats";
 import { debugLog } from "./debugLog";
@@ -28,6 +31,7 @@ export type ToolRunRequest = {
   new_name?: string;
   to?: string;
   ignore_case?: boolean;
+  staged?: boolean;
 };
 
 export type ToolRunResult =
@@ -207,6 +211,79 @@ async function runAgentToolByNameImpl(
     }
   }
 
+  if (kind === "chat_search") {
+    const query = typeof args.query === "string" ? args.query : "";
+    const includeArchived = args.include_archived === true;
+    try {
+      const summary = searchChatsForAgent(query, includeArchived);
+      return {
+        kind,
+        path: query.trim() || "query",
+        result: { ok: true, summary },
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        kind,
+        path: query.trim() || "?",
+        result: { ok: false, error: message },
+      };
+    }
+  }
+
+  if (kind === "workspace_info") {
+    try {
+      let info = getWorkspaceInfoForAgent();
+      if (isTauri()) {
+        const root = await invoke<string>("workspace_root_path", {});
+        info = { ...info, workspaceRoot: root };
+      }
+      const summary = formatWorkspaceInfoForAgent(info);
+      return {
+        kind,
+        path: info.chatWorkspacePath ?? "workspace",
+        result: { ok: true, summary },
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return {
+        kind,
+        path: "workspace",
+        result: { ok: false, error: message },
+      };
+    }
+  }
+
+  if (kind === "run_make") {
+    const target = typeof args.target === "string" ? args.target.trim() : "";
+    if (target && !/^[\w.%+-]+$/.test(target)) {
+      return {
+        kind,
+        path: target,
+        result: { ok: false, error: "Invalid make target characters" },
+      };
+    }
+    const command = target ? `make ${target}` : "make";
+    if (!isTauri()) {
+      return {
+        kind,
+        path: command,
+        result: { ok: false, error: "run_make requires the Ferrite desktop app." },
+      };
+    }
+    try {
+      const output = await invoke<string>("workspace_run_command", { command });
+      const clipped =
+        output.length > 20_000
+          ? `…${output.slice(-20_000)}`
+          : output || "(no output)";
+      return { kind, path: command, result: { ok: true, summary: clipped } };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      return { kind, path: command, result: { ok: false, error: message } };
+    }
+  }
+
   if (kind === "web_fetch") {
     const result = await runWebTool("web_fetch", args);
     const path =
@@ -255,11 +332,17 @@ async function runAgentToolByNameImpl(
   if (
     kind === "terminal_create" ||
     kind === "terminal_exec" ||
+    kind === "terminal_read" ||
     kind === "terminal_close"
   ) {
     const result = await runTerminalTool(kind, args);
     let path = "terminal";
-    if (kind === "terminal_exec") {
+    if (kind === "terminal_read") {
+      path =
+        typeof args.terminal_id === "string" && args.terminal_id.trim()
+          ? args.terminal_id.trim()
+          : "latest";
+    } else if (kind === "terminal_exec") {
       path =
         typeof args.command === "string" ? args.command : "command";
     } else if (kind === "terminal_create") {
@@ -272,6 +355,44 @@ async function runAgentToolByNameImpl(
     } else if (typeof args.terminal_id === "string" && args.terminal_id.trim()) {
       path = args.terminal_id.trim();
     }
+    return { kind, path, result };
+  }
+
+  if (
+    kind === "glob" ||
+    kind === "diff" ||
+    kind === "git_status" ||
+    kind === "git_diff" ||
+    kind === "git_commit"
+  ) {
+    const path =
+      kind === "git_status"
+        ? "status"
+        : kind === "git_commit"
+          ? typeof args.message === "string"
+            ? args.message.trim()
+            : "commit"
+          : typeof args.path === "string"
+            ? args.path
+            : kind === "glob"
+              ? typeof args.pattern === "string"
+                ? args.pattern
+                : "."
+              : ".";
+    const result = await runAgentTool({
+      kind,
+      path,
+      content: typeof args.content === "string" ? args.content : undefined,
+      query:
+        kind === "git_commit"
+          ? typeof args.message === "string"
+            ? args.message
+            : undefined
+          : typeof args.pattern === "string"
+            ? args.pattern
+            : undefined,
+      staged: args.staged === true,
+    });
     return { kind, path, result };
   }
 
@@ -373,6 +494,32 @@ async function runTerminalTool(
       return {
         ok: true,
         summary: `Created terminal "${info.title}" (id: ${info.id}). The user can see it in the terminal panel.`,
+      };
+    }
+
+    if (kind === "terminal_read") {
+      let terminalId =
+        typeof args.terminal_id === "string" ? args.terminal_id.trim() : "";
+      if (!terminalId) {
+        const list = await invoke<TerminalInfo[]>("terminal_list", {});
+        terminalId = list[list.length - 1]?.id ?? "";
+      }
+      if (!terminalId) {
+        return { ok: false, error: "No open terminal to read" };
+      }
+      const maxChars =
+        typeof args.max_chars === "number" && Number.isFinite(args.max_chars)
+          ? args.max_chars
+          : 12_000;
+      const output = await invoke<string>("terminal_read_tail", {
+        id: terminalId,
+        maxChars,
+      });
+      const clipped =
+        output.length > 20_000 ? `…${output.slice(-20_000)}` : output || "(empty)";
+      return {
+        ok: true,
+        summary: `terminal_id: ${terminalId}\n\n${clipped}`,
       };
     }
 
@@ -593,6 +740,46 @@ export async function runAgentTool(
           to,
         });
         return { ok: true, summary: `Moved to ${dest}` };
+      }
+      case "glob": {
+        const pattern = request.query?.trim();
+        if (!pattern) return { ok: false, error: "pattern is required" };
+        const hits = await invoke<string>("workspace_glob_files", {
+          pattern,
+          path:
+            request.path && request.path !== "." ? request.path : null,
+        });
+        return { ok: true, summary: hits };
+      }
+      case "diff": {
+        if (request.content == null) {
+          return { ok: false, error: "content is required" };
+        }
+        const diff = await invoke<string>("workspace_diff_file", {
+          path: request.path,
+          content: request.content,
+        });
+        return { ok: true, summary: diff };
+      }
+      case "git_status": {
+        const summary = await invoke<string>("workspace_git_status", {});
+        return { ok: true, summary };
+      }
+      case "git_diff": {
+        const summary = await invoke<string>("workspace_git_diff", {
+          path: request.path && request.path !== "." ? request.path : null,
+          staged: request.staged === true ? true : null,
+        });
+        return { ok: true, summary };
+      }
+      case "git_commit": {
+        const message = request.query?.trim();
+        if (!message) return { ok: false, error: "message is required" };
+        const summary = await invoke<string>("workspace_git_commit", {
+          message,
+          addAll: true,
+        });
+        return { ok: true, summary };
       }
       default:
         return { ok: false, error: "Unsupported tool" };

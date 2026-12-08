@@ -11,9 +11,18 @@ export type ChatListEntry = {
   isActive: boolean;
 };
 
+export type WorkspaceInfoForAgent = {
+  workspaceRoot: string;
+  activeChatId: string | null;
+  activeChatTitle: string | null;
+  chatWorkspacePath: string | null;
+  projectId: string | null;
+};
+
 type ChatAgentBridge = {
   listChats: () => Chat[];
   getActiveChatId: () => string | null;
+  getWorkspaceInfo: () => WorkspaceInfoForAgent;
   renameChat: (chatId: string, title: string) => void;
   deleteChat: (chatId: string) => void;
 };
@@ -114,6 +123,69 @@ export function renameChatByAgent(chatId: string, title: string): string {
   if (!chat) throw new Error(`Chat not found: ${chatId}`);
   requireBridge().renameChat(chatId, next);
   return `Renamed chat ${chatId} to "${next}".`;
+}
+
+export function getWorkspaceInfoForAgent(): WorkspaceInfoForAgent {
+  const activeId = activeChatIdSnapshot();
+  const chat = activeId
+    ? listChatsSnapshot().find((c) => c.id === activeId)
+    : undefined;
+  if (bridge) {
+    return bridge.getWorkspaceInfo();
+  }
+  return {
+    workspaceRoot: chat?.workspacePath?.trim() ?? "",
+    activeChatId: activeId,
+    activeChatTitle: chat?.title ?? null,
+    chatWorkspacePath: chat?.workspacePath?.trim() ?? null,
+    projectId: chat?.projectId ?? null,
+  };
+}
+
+export function formatWorkspaceInfoForAgent(info: WorkspaceInfoForAgent): string {
+  const lines = [
+    `workspace_root: ${info.workspaceRoot || "(not set)"}`,
+    `active_chat_id: ${info.activeChatId ?? "(none)"}`,
+    `active_chat_title: ${info.activeChatTitle ?? "(none)"}`,
+    `chat_folder: ${info.chatWorkspacePath ?? "(none)"}`,
+    `project_id: ${info.projectId ?? "(none)"}`,
+  ];
+  return lines.join("\n");
+}
+
+export function searchChatsForAgent(
+  query: string,
+  includeArchived = false,
+  maxResults = 25,
+): string {
+  const q = query.trim().toLowerCase();
+  if (!q) throw new Error("query is required");
+  const hits: Array<{ id: string; title: string; snippet: string }> = [];
+  for (const chat of listChatsSnapshot()) {
+    if (!includeArchived && chat.archived) continue;
+    const title = chat.title.trim();
+    let matched = title.toLowerCase().includes(q);
+    let snippet = title;
+    if (!matched) {
+      for (const msg of chat.messages) {
+        if (msg.role !== "user") continue;
+        const text = msg.content.trim();
+        if (text.toLowerCase().includes(q)) {
+          matched = true;
+          snippet = text.slice(0, 120);
+          break;
+        }
+      }
+    }
+    if (matched) {
+      hits.push({ id: chat.id, title, snippet });
+    }
+    if (hits.length >= maxResults) break;
+  }
+  if (hits.length === 0) return "No chats matched.";
+  return hits
+    .map((h) => `- ${h.id} — "${h.title}"\n  ${h.snippet}`)
+    .join("\n");
 }
 
 export function deleteChatByAgent(chatId: string): string {

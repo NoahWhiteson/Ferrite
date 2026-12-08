@@ -12,7 +12,6 @@ import {
   File01Icon,
   SentIcon,
 } from "@hugeicons/core-free-icons";
-import { formatPathForDisplay } from "./projectPaths";
 import { canPickWorkspaceFolder } from "./workspaceLocation";
 import { AssistantMessage } from "./AssistantMessage";
 import type { CommandApprovalDecision } from "./commandApproval";
@@ -235,7 +234,9 @@ export function ChatView({
               className={`composer-context${canPickWorkspaceFolder() ? "" : " composer-context--static"}`}
               title={
                 canPickWorkspaceFolder()
-                  ? `${workspacePath} — click to choose folder`
+                  ? workspacePath.trim()
+                    ? `${workspacePath} — click to choose parent folder`
+                    : "Click to choose parent folder"
                   : workspacePath
               }
               disabled={!canPickWorkspaceFolder()}
@@ -245,8 +246,8 @@ export function ChatView({
               }}
             >
               <HugeiconsIcon icon={File01Icon} size={13} strokeWidth={2} />
-              <span className="composer-context__path">
-                {formatPathForDisplay(workspacePath)}
+              <span className="composer-context__path composer-context__path--hint">
+                Create a folder for me
               </span>
             </button>
           ) : null}
@@ -279,7 +280,7 @@ export function ChatView({
           <textarea
             ref={inputRef}
             className="composer-input"
-            placeholder="Ask ADE…"
+            placeholder="Ask Ferrite…"
             rows={1}
             value={message}
             onChange={(e) => onMessageChange(e.target.value)}

@@ -1,9 +1,18 @@
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import type { Components } from "react-markdown";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import "katex/dist/katex.min.css";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Copy01Icon, Tick01Icon } from "@hugeicons/core-free-icons";
 import { FollowUpOfferTab } from "./FollowUpOfferTab";
 import { splitTrailingFollowUpOffer } from "./followUpOffer";
 import { MarkdownExternalLink } from "./MarkdownExternalLink";
@@ -15,6 +24,54 @@ type Props = {
   followUpActive?: boolean;
   onAcceptFollowUp?: (userMessage: string) => void;
 };
+
+function textFromMarkdownNode(node: ReactNode): string {
+  if (node == null || typeof node === "boolean") return "";
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(textFromMarkdownNode).join("");
+  if (typeof node === "object" && "props" in node) {
+    const el = node as ReactElement<{ children?: ReactNode }>;
+    return textFromMarkdownNode(el.props.children);
+  }
+  return "";
+}
+
+function MarkdownPre({ children }: { children?: ReactNode }) {
+  const source = useMemo(
+    () => textFromMarkdownNode(children).replace(/\n$/, ""),
+    [children],
+  );
+  const [copied, setCopied] = useState(false);
+
+  const onCopy = useCallback(async () => {
+    if (!source) return;
+    try {
+      await navigator.clipboard.writeText(source);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* ignore */
+    }
+  }, [source]);
+
+  return (
+    <div className="ade-markdown__code-block">
+      <button
+        type="button"
+        className="ade-markdown__copy-btn"
+        onClick={() => void onCopy()}
+        aria-label={copied ? "Copied" : "Copy code"}
+      >
+        <HugeiconsIcon
+          icon={copied ? Tick01Icon : Copy01Icon}
+          size={15}
+          strokeWidth={2}
+        />
+      </button>
+      <pre className="ade-markdown__pre">{children}</pre>
+    </div>
+  );
+}
 
 const markdownComponents: Components = {
   a: ({ href, children }) => (
@@ -35,7 +92,7 @@ const markdownComponents: Components = {
       </code>
     );
   },
-  pre: ({ children }) => <pre className="ade-markdown__pre">{children}</pre>,
+  pre: ({ children }) => <MarkdownPre>{children}</MarkdownPre>,
   table: ({ children }) => (
     <div className="ade-markdown__table-wrap">
       <table>{children}</table>

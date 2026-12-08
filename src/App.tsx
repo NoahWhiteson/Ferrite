@@ -38,6 +38,11 @@ import {
   type Project,
 } from "./chatWorkspace";
 import {
+  ensureChatWorkspaceDirectory,
+  ensureParentWorkspacePath,
+  resolveChatWorkspacePath,
+} from "./chatWorkspacePaths";
+import {
   ProjectCreateModal,
   type ProjectModalMode,
 } from "./ProjectCreateModal";
@@ -252,12 +257,30 @@ export default function App() {
     sessionWorkspacePath,
   ]);
 
-
   const patchChat = useCallback((chatId: string, patch: Partial<Chat>) => {
     setChats((prev) =>
       prev.map((c) => (c.id === chatId ? { ...c, ...patch } : c)),
     );
   }, []);
+
+  useEffect(() => {
+    if (!activeChat?.id || activeChat.workspacePath?.trim()) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const path = await resolveChatWorkspacePath(activeChat, projects);
+        if (!path || cancelled) return;
+        patchChat(activeChat.id, { workspacePath: path });
+        setWorkspacePath(path);
+        await syncWorkspaceRoot(path);
+      } catch {
+        /* keep parent fallback from sync effect */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeChat?.id, activeChat?.workspacePath, activeChat?.projectId, projects, patchChat]);
 
   registerTerminalUiBridge({
     focusTerminal: (id) => {
@@ -270,6 +293,20 @@ export default function App() {
   registerChatAgentBridge({
     listChats: () => chatsRef.current,
     getActiveChatId: () => activeChatIdRef.current,
+    getWorkspaceInfo: () => {
+      const activeId = activeChatIdRef.current;
+      const chat = activeId
+        ? chatsRef.current.find((c) => c.id === activeId)
+        : undefined;
+      return {
+        workspaceRoot: workspacePath.trim(),
+        activeChatId: activeId,
+        activeChatTitle: chat?.title ?? null,
+        chatWorkspacePath:
+          chat?.workspacePath?.trim() || workspacePath.trim() || null,
+        projectId: chat?.projectId ?? sessionProjectId,
+      };
+    },
     renameChat: (id, title) => {
       setChats((prev) =>
         prev.map((c) => (c.id === id ? { ...c, title } : c)),
@@ -535,6 +572,25 @@ export default function App() {
     const chatId = activeChatId ?? newChatId();
     const isNewChat = !activeChatId;
 
+    let chatWorkspacePath: string | null =
+      activeChat?.workspacePath?.trim() ?? null;
+    if (isNewChat) {
+      try {
+        const parent = await ensureParentWorkspacePath({
+          sessionWorkspacePath,
+          sessionProjectId,
+          projects,
+        });
+        chatWorkspacePath = await ensureChatWorkspaceDirectory(parent, chatId);
+        await syncWorkspaceRoot(chatWorkspacePath);
+        setWorkspacePath(chatWorkspacePath);
+      } catch (err) {
+        const errText = err instanceof Error ? err.message : String(err);
+        window.alert(`Could not create chat workspace folder: ${errText}`);
+        return;
+      }
+    }
+
     if (isNewChat) {
       setChats((prev) => [
         {
@@ -543,7 +599,7 @@ export default function App() {
           messages: threadMsgs,
           createdAt: Date.now(),
           projectId: sessionProjectId,
-          workspacePath: sessionProjectId ? null : sessionWorkspacePath,
+          workspacePath: chatWorkspacePath,
           modelId,
         },
         ...prev,
@@ -665,7 +721,7 @@ export default function App() {
           <div className="sidebar-rail-top">
             <img
               className="sidebar-rail__logo"
-              src="/ferrite-logo.png?v=2"
+              src="/ferrite-logo.png?v=3"
               alt="Ferrite"
               width={28}
               height={28}

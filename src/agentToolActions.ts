@@ -29,7 +29,15 @@ export const TOOL_ACTION_KINDS = [
   "move",
   "terminal_create",
   "terminal_exec",
+  "terminal_read",
   "terminal_close",
+  "glob",
+  "diff",
+  "git_status",
+  "git_diff",
+  "git_commit",
+  "run_make",
+  "workspace_info",
   "web_fetch",
   "web_search",
   "chat_list",
@@ -37,6 +45,7 @@ export const TOOL_ACTION_KINDS = [
   "chat_rename",
   "chat_delete",
   "chat_cleanup",
+  "chat_search",
   "skill_list",
   "skill_use",
 ] as const;
@@ -147,6 +156,59 @@ export const BASIC_AGENT_TOOLS: AgentToolDefinition[] = [
       "Run a shell command in the workspace. Dev servers and long-running processes open in the visible terminal panel; other commands run in the background. Set destructive and requires_approval. Prefer this over telling the user to run commands manually.",
   },
   {
+    kind: "terminal_read",
+    name: "read_terminal",
+    description:
+      "Read recent output from an open interactive terminal (by id, or the latest if omitted). Use after starting a dev server to see logs without asking the user.",
+  },
+  {
+    kind: "run_make",
+    name: "run_make",
+    description:
+      "Run GNU make in the chat workspace (optional target). Set destructive and requires_approval like terminal_exec.",
+  },
+  {
+    kind: "glob",
+    name: "glob_files",
+    description:
+      "List files matching a glob under a directory (e.g. **/*.tsx, *.json). Skips node_modules and .git.",
+  },
+  {
+    kind: "diff",
+    name: "diff_file",
+    description:
+      "Unified diff between a file on disk and proposed full file content (before edit_file).",
+  },
+  {
+    kind: "git_status",
+    name: "git_status",
+    description: "Git short status for the chat workspace (read-only).",
+  },
+  {
+    kind: "git_diff",
+    name: "git_diff",
+    description:
+      "Git diff in the chat workspace. Optional path filter; staged for index-only changes.",
+  },
+  {
+    kind: "git_commit",
+    name: "git_commit",
+    description:
+      "Stage all changes and git commit with a message. Requires user approval. destructive false for normal feature commits.",
+  },
+  {
+    kind: "workspace_info",
+    name: "get_workspace_info",
+    description:
+      "Current chat folder path, active chat id/title, and project id (ground truth for tool paths).",
+  },
+  {
+    kind: "chat_search",
+    name: "search_chats",
+    description:
+      "Search sidebar chat titles and user messages by substring (returns ids and titles).",
+  },
+  {
     kind: "terminal_close",
     name: "close_terminal",
     description:
@@ -177,8 +239,17 @@ const META: Record<
   web_search: { verb: "Web search", icon: Search01Icon },
   terminal_create: { verb: "Terminal", icon: ComputerTerminal01Icon },
   terminal_exec: { verb: "Run", icon: PlayIcon },
+  terminal_read: { verb: "Read terminal", icon: ComputerTerminal01Icon },
   terminal_close: { verb: "Close terminal", icon: Cancel01Icon },
+  glob: { verb: "Glob", icon: FileSearchIcon },
+  diff: { verb: "Diff", icon: FileEditIcon },
+  git_status: { verb: "Git status", icon: TextIcon },
+  git_diff: { verb: "Git diff", icon: TextIcon },
+  git_commit: { verb: "Git commit", icon: TextIcon },
+  run_make: { verb: "Make", icon: PlayIcon },
+  workspace_info: { verb: "Workspace", icon: Folder01Icon },
   chat_list: { verb: "Chats", icon: Chat01Icon },
+  chat_search: { verb: "Search chats", icon: Chat01Icon },
   chat_read: { verb: "Read chat", icon: Chat01Icon },
   chat_rename: { verb: "Rename chat", icon: Chat01Icon },
   chat_delete: { verb: "Delete chat", icon: Chat01Icon },
@@ -212,8 +283,20 @@ export function toolActionLabel(kind: ToolActionKind, path: string): string {
   if (kind === "terminal_create" && path) {
     return `Terminal — ${path}`;
   }
-  if (kind === "terminal_exec") {
+  if (kind === "terminal_exec" || kind === "run_make") {
     return `Run ${path}`;
+  }
+  if (kind === "terminal_read") {
+    return path || "terminal output";
+  }
+  if (kind === "git_commit") {
+    return path || "commit";
+  }
+  if (kind === "chat_search") {
+    return path || "chats";
+  }
+  if (kind === "workspace_info") {
+    return "Workspace info";
   }
   if (kind === "terminal_close") {
     return path === "all" ? "Close all terminals" : `Close ${path}`;

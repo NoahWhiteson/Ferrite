@@ -274,6 +274,110 @@ const PARAMS: Record<string, Record<string, unknown>> = {
     properties: {},
     additionalProperties: false,
   },
+  read_terminal: {
+    type: "object",
+    properties: {
+      terminal_id: {
+        type: "string",
+        description: "Terminal id (default: most recently opened)",
+      },
+      max_chars: {
+        type: "number",
+        description: "Max characters of scrollback (default 12000)",
+      },
+    },
+    additionalProperties: false,
+  },
+  run_make: {
+    type: "object",
+    properties: {
+      target: {
+        type: "string",
+        description: "Optional make target (e.g. build, test)",
+      },
+      reason: {
+        type: "string",
+        description: "Shown on the approval card",
+      },
+      destructive: { type: "boolean" },
+      requires_approval: { type: "boolean" },
+    },
+    required: ["reason", "destructive", "requires_approval"],
+    additionalProperties: false,
+  },
+  glob_files: {
+    type: "object",
+    properties: {
+      pattern: {
+        type: "string",
+        description: 'Glob such as **/*.tsx or *.json',
+      },
+      path: {
+        type: "string",
+        description: "Optional subdirectory under chat folder",
+      },
+    },
+    required: ["pattern"],
+    additionalProperties: false,
+  },
+  diff_file: {
+    type: "object",
+    properties: {
+      path: { type: "string" },
+      content: {
+        type: "string",
+        description: "Proposed full file contents",
+      },
+    },
+    required: ["path", "content"],
+    additionalProperties: false,
+  },
+  git_status: {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  },
+  git_diff: {
+    type: "object",
+    properties: {
+      path: { type: "string", description: "Optional path filter" },
+      staged: {
+        type: "boolean",
+        description: "If true, diff staged changes only",
+      },
+    },
+    additionalProperties: false,
+  },
+  git_commit: {
+    type: "object",
+    properties: {
+      message: { type: "string", description: "Commit message" },
+      reason: {
+        type: "string",
+        description: "Shown on the approval card",
+      },
+      destructive: {
+        type: "boolean",
+        description: "False for normal commits; true only for risky history rewrites",
+      },
+    },
+    required: ["message", "reason", "destructive"],
+    additionalProperties: false,
+  },
+  get_workspace_info: {
+    type: "object",
+    properties: {},
+    additionalProperties: false,
+  },
+  search_chats: {
+    type: "object",
+    properties: {
+      query: { type: "string", description: "Substring to match in titles/messages" },
+      include_archived: { type: "boolean" },
+    },
+    required: ["query"],
+    additionalProperties: false,
+  },
 };
 
 function installedSkillTools(): OpenAiTool[] {

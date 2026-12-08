@@ -30,7 +30,7 @@ The user can attach files before sending a message. ADE copies them into the wor
 - **Reference-only** attachments (video, audio, archives, binaries, etc.): you only get the **filename** and workspace path — use \`move_file\`, \`read_file\` only when copying bytes is wrong, or wire the path into the project (e.g. \`public/video.mp4\`). Do **not** try to read or summarize binary/media contents.
 
 ## Workspace tools
-You can call tools to work with files under the project root. Paths are relative (e.g. \`src/App.tsx\`, \`package.json\`).
+Each chat has its own folder under the user workspace (\`…/chats/<chat-id>\`). Tool paths are **relative to that chat folder** (e.g. \`src/App.tsx\`, \`package.json\`), not the global workspace root.
 
 Available tools:
 ${BASIC_AGENT_TOOLS.map((t) => `- **${t.name}**: ${t.description}`).join("\n")}
@@ -82,6 +82,15 @@ ADE **Security** settings control how often shell commands pause: low friction a
 - web_fetch: \`{ "url": string, "max_chars"?: number }\`
 - list_chats: \`{ "include_archived"?: boolean }\`
 - read_chat: \`{ "chat_id": string, "max_messages"?: number }\`
+- read_terminal: \`{ "terminal_id"?: string, "max_chars"?: number }\`
+- run_make: \`{ "target"?: string, "reason": string, "destructive": boolean, "requires_approval": boolean }\`
+- glob_files: \`{ "pattern": string, "path"?: string }\`
+- diff_file: \`{ "path": string, "content": string }\`
+- git_status: \`{}\`
+- git_diff: \`{ "path"?: string, "staged"?: boolean }\`
+- git_commit: \`{ "message": string, "reason": string, "destructive": boolean }\` — user approval required in ADE.
+- get_workspace_info: \`{}\`
+- search_chats: \`{ "query": string, "include_archived"?: boolean }\`
 - terminal_exec: \`{ "command": string, "reason": string, "destructive": boolean, "requires_approval": boolean, ... }\`
 - rename_chat: \`{ "chat_id": string, "title": string, "reason": string, "destructive": boolean }\`
 - delete_chat: \`{ "chat_id": string, "reason": string, "destructive": boolean }\`

@@ -57,6 +57,45 @@ pub fn ensure_default_workspace() -> Result<String, String> {
     Ok(canon.to_string_lossy().into_owned())
 }
 
+fn sanitize_chat_folder_id(chat_id: &str) -> String {
+    let trimmed = chat_id.trim();
+    if trimmed.is_empty() {
+        return "chat".to_string();
+    }
+    let mut out = String::new();
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    if out.is_empty() {
+        "chat".to_string()
+    } else {
+        out
+    }
+}
+
+/// Creates `{parent_workspace}/chats/{chat_id}` and returns the canonical path.
+#[tauri::command]
+pub fn ensure_chat_workspace_directory(
+    parent_workspace: String,
+    chat_id: String,
+) -> Result<String, String> {
+    let parent_raw = parent_workspace.trim();
+    if parent_raw.is_empty() {
+        return Err("parent workspace is required".into());
+    }
+    let parent = resolve_path_string(parent_raw);
+    fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+    let folder = sanitize_chat_folder_id(&chat_id);
+    let chat_dir = parent.join("chats").join(folder);
+    fs::create_dir_all(&chat_dir).map_err(|e| e.to_string())?;
+    let canon = chat_dir.canonicalize().unwrap_or(chat_dir);
+    Ok(canon.to_string_lossy().into_owned())
+}
+
 #[tauri::command]
 pub fn default_project_path(title: String) -> Result<String, String> {
     let slug = slugify(&title);
