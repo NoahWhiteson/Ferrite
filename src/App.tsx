@@ -164,7 +164,13 @@ export default function App() {
     planPanelOpen &&
     (!!activePlan || planPanelAwaiting);
   const showRightDock = showPlanDock || showTerminalDock;
-  const { width: rightDockWidth, onResizePointerDown } = useRightDockWidth();
+  const rightDockChromeReserve =
+    52 + (showSecondarySidebar ? 280 : 0) + 8;
+  const {
+    width: rightDockWidth,
+    isResizing: isResizingDock,
+    onResizePointerDown,
+  } = useRightDockWidth({ chromeReservePx: rightDockChromeReserve });
 
   const openSettings = (tab: SettingsTabId) => {
     setSettingsTab(tab);
@@ -1010,6 +1016,7 @@ export default function App() {
           "main",
           settingsTab ? "main--settings" : "main--chat",
           showRightDock ? "main--terminals" : "",
+          isResizingDock ? "main--dock-resizing" : "",
         ]
           .filter(Boolean)
           .join(" ")}

@@ -84,7 +84,7 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
             aria-haspopup="listbox"
             aria-expanded={isOpen}
             aria-controls={menuId}
-            aria-label="Model"
+            aria-label={`Model: ${modelLabelForPicker(selected.id)}`}
             onClick={toggle}
           >
             <ModelIcon provider={selected.provider} />

@@ -1491,6 +1491,11 @@ html.tauri-macos .mac-window-drag {
   grid-template-columns: minmax(0, 1fr) var(--right-dock-w, 400px);
   grid-template-rows: minmax(0, 1fr);
   align-items: stretch;
+  transition: grid-template-columns 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.main--chat.main--terminals.main--dock-resizing {
+  transition: none;
 }
 
 .main--chat .main-crossfade--chat {
@@ -2904,10 +2909,15 @@ html.tauri-macos .mac-window-drag {
 
 .chat-composer-dock {
   width: 100%;
-  max-width: 560px;
+  max-width: min(560px, 100%);
   margin: 0 auto;
   flex-shrink: 0;
   overflow: visible;
+  transition: max-width 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.main--dock-resizing .chat-composer-dock {
+  transition: none;
 }
 
 .chat-layout--active .chat-composer-dock {
@@ -2957,6 +2967,8 @@ html.tauri-macos .mac-window-drag {
   width: 100%;
   overflow: visible;
   transition: padding-top 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+  container-type: inline-size;
+  container-name: composer;
 }
 
 .composer-back {
@@ -3373,7 +3385,12 @@ html.tauri-macos .mac-window-drag {
   padding: 4px 4px 4px 0;
   cursor: pointer;
   max-width: 220px;
-  transition: color 0.2s ease;
+  transition:
+    color 0.2s ease,
+    gap 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    padding 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+    background 0.2s ease;
 }
 
 .model-select-trigger:hover,
@@ -3385,13 +3402,36 @@ html.tauri-macos .mac-window-drag {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  flex: 0 1 auto;
+  max-width: 9.5rem;
+  opacity: 1;
+  transition:
+    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.model-select-points {
+  flex: 0 1 auto;
+  max-width: 4.5rem;
+  overflow: hidden;
+  white-space: nowrap;
+  opacity: 1;
+  transition:
+    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .model-select-chevron {
   display: inline-flex;
   flex-shrink: 0;
+  flex: 0 1 auto;
+  max-width: 1.25rem;
+  overflow: hidden;
   opacity: 0.65;
-  transition: transform 0.28s cubic-bezier(0.34, 1.2, 0.64, 1);
+  transition:
+    transform 0.28s cubic-bezier(0.34, 1.2, 0.64, 1),
+    opacity 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .model-select-chevron--open {
@@ -5269,15 +5309,37 @@ html.tauri-macos .mac-window-drag {
   transform: translateY(0);
 }
 
-.model-select-points {
+.model-select-trigger .model-select-points {
   flex-shrink: 0;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  color: #7a7a7a;
+  color: var(--muted);
 }
 
-.model-select-trigger .model-select-points {
-  color: var(--muted);
+@container composer (max-width: 440px) {
+  .model-select-label,
+  .model-select-points,
+  .model-select-chevron {
+    max-width: 0;
+    min-width: 0;
+    opacity: 0;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .model-select-trigger {
+    gap: 0;
+    max-width: none;
+    padding: 6px 8px;
+    border-radius: 8px;
+  }
+
+  .model-select-trigger:hover,
+  .dropdown--open .model-select-trigger {
+    background: color-mix(in srgb, var(--text) 6%, transparent);
+  }
 }
 
 .model-select-option--active .model-select-points {
@@ -6223,9 +6285,11 @@ html.tauri-macos .mac-window-drag {
   flex: 1;
   min-height: 0;
   border-radius: 16px;
-  border: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+  border: none;
   background: var(--panel);
   overflow: hidden;
+  outline: none;
+  box-shadow: none;
 }
 
 .plan-dock__head {
@@ -6234,7 +6298,6 @@ html.tauri-macos .mac-window-drag {
   justify-content: space-between;
   gap: 12px;
   padding: 14px 14px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
 }
 
 .plan-dock__title-row {
@@ -6280,6 +6343,14 @@ html.tauri-macos .mac-window-drag {
   color: var(--text);
 }
 
+.plan-dock__close:focus {
+  outline: none;
+}
+
+.plan-dock__close:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, #22c55e 45%, transparent);
+}
+
 .plan-dock__body {
   flex: 1 1 auto;
   min-height: 0;
@@ -6317,7 +6388,6 @@ html.tauri-macos .mac-window-drag {
   gap: 10px;
   margin-top: 24px;
   padding-top: 20px;
-  border-top: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
 }
 
 .plan-dock__status {

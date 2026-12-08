@@ -9,20 +9,40 @@ import {
 const STORAGE_KEY = "ade-right-dock-width";
 const DEFAULT_W = 400;
 const MIN_W = 280;
-const MAX_VIEW_RATIO = 0.72;
+/** Match original grid feel: up to ~50vw, but never eat the chat column. */
+const MAX_DOCK_VIEW_RATIO = 0.5;
+const MIN_MAIN_CHAT_PX = 300;
 
-function readStoredWidth(): number {
+function clampWidth(w: number, chromeReservePx: number): number {
+  const maxByViewport = window.innerWidth * MAX_DOCK_VIEW_RATIO;
+  const maxByChat = window.innerWidth - chromeReservePx - MIN_MAIN_CHAT_PX;
+  const maxW = Math.max(MIN_W, Math.min(maxByViewport, maxByChat));
+  return Math.min(maxW, Math.max(MIN_W, w));
+}
+
+function readStoredWidth(chromeReservePx: number): number {
   try {
     const n = Number(localStorage.getItem(STORAGE_KEY));
-    if (Number.isFinite(n) && n >= MIN_W) return n;
+    if (Number.isFinite(n) && n >= MIN_W) return clampWidth(n, chromeReservePx);
   } catch {
     /* ignore */
   }
-  return DEFAULT_W;
+  return clampWidth(DEFAULT_W, chromeReservePx);
 }
 
-export function useRightDockWidth() {
-  const [width, setWidth] = useState(readStoredWidth);
+type Options = {
+  /** Fixed chrome only: rail, optional chat sidebar, resize handle (not min chat width). */
+  chromeReservePx: number;
+};
+
+export function useRightDockWidth({ chromeReservePx }: Options) {
+  const reserveRef = useRef(chromeReservePx);
+  reserveRef.current = chromeReservePx;
+
+  const [width, setWidth] = useState(() =>
+    clampWidth(readStoredWidth(chromeReservePx), chromeReservePx),
+  );
+  const [isResizing, setIsResizing] = useState(false);
   const widthRef = useRef(width);
   widthRef.current = width;
 
@@ -31,18 +51,18 @@ export function useRightDockWidth() {
       e.preventDefault();
       const handle = e.currentTarget;
       handle.setPointerCapture(e.pointerId);
+      setIsResizing(true);
       const startX = e.clientX;
       const startW = widthRef.current;
 
-      const maxW = () => Math.max(MIN_W, window.innerWidth * MAX_VIEW_RATIO);
-
       const onMove = (ev: PointerEvent) => {
         const delta = startX - ev.clientX;
-        const next = Math.min(maxW(), Math.max(MIN_W, startW + delta));
+        const next = clampWidth(startW + delta, reserveRef.current);
         setWidth(next);
       };
 
       const onUp = () => {
+        setIsResizing(false);
         handle.removeEventListener("pointermove", onMove);
         handle.removeEventListener("pointerup", onUp);
         handle.removeEventListener("pointercancel", onUp);
@@ -61,13 +81,17 @@ export function useRightDockWidth() {
   );
 
   useEffect(() => {
+    setWidth((w) => clampWidth(w, chromeReservePx));
+  }, [chromeReservePx]);
+
+  useEffect(() => {
     const onWindowResize = () => {
-      const maxW = Math.max(MIN_W, window.innerWidth * MAX_VIEW_RATIO);
-      if (widthRef.current > maxW) setWidth(maxW);
+      const clamped = clampWidth(widthRef.current, reserveRef.current);
+      if (clamped !== widthRef.current) setWidth(clamped);
     };
     window.addEventListener("resize", onWindowResize);
     return () => window.removeEventListener("resize", onWindowResize);
   }, []);
 
-  return { width, onResizePointerDown };
+  return { width, isResizing, onResizePointerDown };
 }
