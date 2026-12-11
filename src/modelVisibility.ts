@@ -2,7 +2,18 @@ import {
   filterModelsForCodexSubscription,
   subscribeCodexModelCatalog,
 } from "./codexModels";
-import { ALL_MODELS, type ModelDef, type ModelId } from "./models";
+import {
+  ALL_MODELS,
+  getAvailableModels,
+  agentModelRoute,
+  isAgentModelAvailable,
+  isModelId,
+  resolveModelId,
+  type ModelDef,
+  type ModelId,
+} from "./models";
+import { subscribeCursorConnection } from "./cursorConnection";
+import { subscribeOpenCodeConnection } from "./opencodeConnection";
 
 const STORAGE_KEY = "ade-model-visibility";
 
@@ -22,8 +33,7 @@ function readHiddenFromStorage(): ModelId[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as Partial<Stored>;
     if (!Array.isArray(parsed.hiddenIds)) return [];
-    const valid = new Set(ALL_MODELS.map((m) => m.id));
-    return parsed.hiddenIds.filter((id): id is ModelId => valid.has(id as ModelId));
+    return parsed.hiddenIds.filter((id): id is ModelId => typeof id === "string" && isModelId(id));
   } catch {
     return [];
   }
@@ -31,9 +41,11 @@ function readHiddenFromStorage(): ModelId[] {
 
 function buildVisibleSet(hiddenIds: ModelId[]): ReadonlySet<ModelId> {
   const hidden = new Set(hiddenIds);
-  return new Set(
-    ALL_MODELS.map((m) => m.id).filter((id) => !hidden.has(id)),
+  const visible = new Set(
+    getAvailableModels().map((m) => m.id).filter((id) => !hidden.has(id)),
   );
+  if (!visible.size) visible.add(ALL_MODELS[0].id);
+  return visible;
 }
 
 let hiddenIds: ModelId[] = readHiddenFromStorage();
@@ -60,7 +72,7 @@ export function isModelVisible(id: ModelId): boolean {
 
 export function getVisibleModels(): ModelDef[] {
   return filterModelsForCodexSubscription(
-    ALL_MODELS.filter((m) => cachedVisibleSet.has(m.id)),
+    getAvailableModels().filter((m) => cachedVisibleSet.has(m.id)),
   );
 }
 
@@ -88,11 +100,20 @@ export function setModelVisible(id: ModelId, visible: boolean) {
 }
 
 export function resolveVisibleModelId(id: ModelId): ModelId {
+  id = resolveModelId(id);
+  // Keep the chosen account when its connection needs attention.
+  const route = agentModelRoute(id);
+  if (route && !isAgentModelAvailable(route)) return id;
   const visible = getVisibleModels();
   if (visible.some((m) => m.id === id)) return id;
   return visible[0]?.id ?? ALL_MODELS[0].id;
 }
 
-subscribeCodexModelCatalog(() => {
+function refreshVisibleModels() {
+  cachedVisibleSet = buildVisibleSet(hiddenIds);
   notify();
-});
+}
+
+subscribeCodexModelCatalog(refreshVisibleModels);
+subscribeCursorConnection(refreshVisibleModels);
+subscribeOpenCodeConnection(refreshVisibleModels);

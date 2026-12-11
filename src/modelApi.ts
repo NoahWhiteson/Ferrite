@@ -1,5 +1,5 @@
 import type { ModelId } from "./models";
-import { getModel } from "./models";
+import { agentModelRoute, getModel, isAgentModelAvailable, MODEL_SOURCE_LABELS, type ModelSource } from "./models";
 import { ensureOpenAiChatGptSession } from "./openaiSession";
 import {
   getProviderAccount,
@@ -7,6 +7,7 @@ import {
   type ProviderId,
 } from "./modelProviders";
 import { OPENAI_CHAT_COMPLETIONS_URL } from "./openaiStream";
+import { GOOGLE_OPENAI_CHAT_URL } from "./googleStream";
 import {
   resolveCodexApiModel,
   searchGateCodexModel,
@@ -49,12 +50,10 @@ export type ChatCompletionAuth =
 /** Ferrite UI model id → OpenAI Platform API model id (API key mode). */
 export function resolveApiModel(id: ModelId): string {
   switch (id) {
-    case "deepseek-flash":
-      return "deepseek-chat";
     case "deepseek-v4-pro":
       return "deepseek-reasoner";
-    case "gpt-6-luna":
-      return "gpt-4o-mini";
+    case "gemini-2.5-pro":
+      return "gemini-2.5-pro";
     case "gpt-6.1-terra":
       return "gpt-4o";
     case "gpt-6.2-sol":
@@ -83,15 +82,27 @@ export function searchGateApiModel(
     if (auth?.transport === "codex_subscription") return searchGateCodexModel(id);
     return "gpt-4o-mini";
   }
+  if (provider === "google") return "gemini-2.5-flash";
   return "deepseek-chat";
 }
 
 export function providerForModel(id: ModelId): ProviderId {
-  return getModel(id).provider;
+  const provider = getModel(id).provider;
+  if (provider === "cursor" || provider === "opencode") {
+    throw new Error(`${MODEL_SOURCE_LABELS[provider]} chat uses its own agent connection.`);
+  }
+  return provider;
 }
 
 /** Quick sync check before send (OAuth may still refresh in resolveChatCompletionAuth). */
-export function assertModelReady(id: ModelId): { provider: ProviderId } {
+export function assertModelReady(id: ModelId): { provider: ModelSource } {
+  const route = agentModelRoute(id);
+  if (route) {
+    if (!isAgentModelAvailable(route)) {
+      throw new Error(`Connect ${MODEL_SOURCE_LABELS[route.provider]} or refresh its model list in Settings → Models & providers before using this model.`);
+    }
+    return { provider: route.provider };
+  }
   const provider = providerForModel(id);
   if (!isProviderReady(provider)) {
     throw new Error(
@@ -99,7 +110,7 @@ export function assertModelReady(id: ModelId): { provider: ProviderId } {
     );
   }
   const acct = getProviderAccount(provider);
-  if (provider === "deepseek") {
+  if (provider === "deepseek" || provider === "google") {
     if (!acct.apiKey.trim()) {
       throw new Error("API key required for this provider.");
     }
@@ -128,6 +139,16 @@ export async function resolveChatCompletionAuth(
       provider,
       transport: "chat_completions",
       url: DEEPSEEK_CHAT_URL,
+      headers: { Authorization: `Bearer ${apiKey}` },
+    };
+  }
+
+  if (provider === "google") {
+    const apiKey = acct.apiKey.trim();
+    return {
+      provider,
+      transport: "chat_completions",
+      url: GOOGLE_OPENAI_CHAT_URL,
       headers: { Authorization: `Bearer ${apiKey}` },
     };
   }

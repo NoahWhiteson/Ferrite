@@ -301,7 +301,7 @@ async function checkCodexChat(signal?: AbortSignal): Promise<ServiceHealthRow> {
     );
   }
   const session = await ensureOpenAiChatGptSession();
-  const model = searchGateCodexModel("gpt-6-luna");
+  const model = searchGateCodexModel("gpt-6.2-sol");
   const start = performance.now();
   const text = await pingCodexChat({
     accessToken: session.accessToken,
@@ -370,5 +370,6 @@ export async function runAllServiceHealthChecks(
 export function providerLabel(id: ProviderId): string {
   if (id === "deepseek") return "DeepSeek";
   if (id === "openai") return "OpenAI";
+  if (id === "google") return "Google";
   return "Anthropic";
 }

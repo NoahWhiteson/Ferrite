@@ -67,7 +67,12 @@ function LimitBar({
   );
 }
 
-const PROVIDER_ORDER: ProviderId[] = ["openai", "anthropic", "deepseek"];
+const PROVIDER_ORDER: ProviderId[] = [
+  "openai",
+  "anthropic",
+  "deepseek",
+  "google",
+];
 
 type Props = {
   active: boolean;

@@ -1,11 +1,11 @@
-import { ALL_MODELS, type ModelId } from "./models";
+import { getAvailableModels, type ModelId } from "./models";
 
 const STORAGE_KEY = "ade-model-usage";
 
 export const DEFAULT_TOP_MODEL_IDS: ModelId[] = [
   "claude-opus-5-5",
   "gpt-6.2-sol",
-  "deepseek-flash",
+  "gemini-2.5-pro",
 ];
 
 type UsageMap = Partial<Record<ModelId, number>>;
@@ -38,7 +38,7 @@ export function getTopUsedModelIds(limit = 3): ModelId[] {
     return DEFAULT_TOP_MODEL_IDS.slice(0, limit);
   }
 
-  const ranked = [...ALL_MODELS]
+  const ranked = getAvailableModels()
     .map((m) => ({ id: m.id, count: usage[m.id] ?? 0 }))
     .filter((row) => row.count > 0)
     .sort((a, b) => b.count - a.count);

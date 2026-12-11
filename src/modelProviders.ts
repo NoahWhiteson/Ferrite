@@ -70,6 +70,15 @@ export const PROVIDER_CONFIGS: ProviderConfig[] = [
     apiKeyUrl: "https://platform.deepseek.com/api_keys",
     subscriptionHelp: "API key from DeepSeek.",
   },
+  {
+    id: "google",
+    name: "Google",
+    subtitle: "Gemini · API key",
+    supportsSubscription: false,
+    subscriptionUrl: "https://aistudio.google.com/apikey",
+    apiKeyUrl: "https://aistudio.google.com/apikey",
+    subscriptionHelp: "Create a Gemini API key in Google AI Studio.",
+  },
 ];
 
 const DEFAULT_ACCOUNT: ProviderAccount = {
@@ -98,6 +107,11 @@ function defaultAccounts(): Record<ProviderId, ProviderAccount> {
       mode: "subscription",
     },
     deepseek: {
+      ...DEFAULT_ACCOUNT,
+      mode: "api",
+      subscriptionStatus: "disconnected",
+    },
+    google: {
       ...DEFAULT_ACCOUNT,
       mode: "api",
       subscriptionStatus: "disconnected",
@@ -177,8 +191,10 @@ function loadFromStorage(): Record<ProviderId, ProviderAccount> {
             : base[id].oauthSource,
       };
     }
-    if (!PROVIDER_CONFIGS.find((c) => c.id === "deepseek")?.supportsSubscription) {
-      base.deepseek.mode = "api";
+    for (const apiOnly of ["deepseek", "google"] as const) {
+      if (!PROVIDER_CONFIGS.find((c) => c.id === apiOnly)?.supportsSubscription) {
+        base[apiOnly].mode = "api";
+      }
     }
     return base;
   } catch {
@@ -206,6 +222,7 @@ export function saveProviderAccounts(accounts: Record<ProviderId, ProviderAccoun
     anthropic: { ...accounts.anthropic },
     openai: { ...accounts.openai },
     deepseek: { ...accounts.deepseek },
+    google: { ...accounts.google },
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(cachedSnapshot));
   notify();

@@ -1,3 +1,4 @@
+import { contributorNotes, type ModelAssignment } from "./multiModelChat";
 import { uiMessagesToApi } from "./attachmentApi";
 import { parseMentionTags } from "./mentionParse";
 import { pickSearchQuery } from "./searchQuery";
@@ -25,7 +26,8 @@ import {
   setCommandAutoAllowed,
   waitForCommandApproval,
 } from "./commandApproval";
-import type { ModelId } from "./models";
+import { agentModelRoute, type ModelId } from "./models";
+import { runAcpTurn } from "./acpTurn";
 import {
   appendAssistantPart,
   markAssistantToolDone,
@@ -45,6 +47,7 @@ import {
   type CommandApprovalStatus,
 } from "./chatStore";
 import { streamDeepseekChat } from "./deepseekStream";
+import { streamGoogleChat } from "./googleStream";
 import { streamOpenAiChat } from "./openaiStream";
 import { streamOpenAiCodexChat } from "./openaiCodexStream";
 import {
@@ -54,7 +57,11 @@ import {
   type ApiChatMessage,
   type ApiToolCall,
 } from "./modelApi";
-import { parseOfferFollowUpTool } from "./parseOfferFollowUpTool";
+import {
+  parseOfferFollowUpTool,
+  type ParsedOfferFollowUp,
+} from "./parseOfferFollowUpTool";
+import { splitTrailingFollowUpOffer, userReplyForOffer } from "./followUpOffer";
 import {
   parseOfferPlanTool,
   parsePartialWritePlanTool,
@@ -81,10 +88,13 @@ type Params = {
   chatId: string;
   assistantId: string;
   modelId: ModelId;
+  workspacePath: string;
   getMessages: () => ChatMessage[];
   setChats: SetChats;
   setStreamingTextPartId: (id: string | null) => void;
   signal?: AbortSignal;
+  assignment?: ModelAssignment;
+  onResult?: (text: string) => void;
   /** Fires once the model is streaming or a tool is executing (not during auth/search-gate). */
   onInferenceActive?: () => void;
   /** Opens the plan side panel when write_plan runs. */
@@ -109,6 +119,8 @@ function addToolPart(
   );
 }
 
+const READ_ONLY_TOOLS = new Set(["list_directory", "read_file", "search_files", "grep", "glob_files", "search_assets", "asset_library_skill", "gradient_design_skill"]);
+
 export async function runAssistantTurn(params: Params) {
   const { chatId, assistantId, modelId, setChats, setStreamingTextPartId } =
     params;
@@ -122,6 +134,7 @@ export async function runAssistantTurn(params: Params) {
   };
 
   let sessionOutputText = "";
+  let finalResult = "";
   const noteAssistantOutput = (chunk: string) => {
     const t = chunk.trim();
     if (!t) return;
@@ -140,9 +153,22 @@ export async function runAssistantTurn(params: Params) {
   let lastPlanMarkdown = "";
 
   try {
+    const route = agentModelRoute(modelId);
+    if (route) {
+      markInferenceActive();
+      const reply = await runAcpTurn({
+        chatId, assistantId, route, workspacePath: params.workspacePath,
+        messages: thread, signal: params.signal, setChats, setStreamingTextPartId,
+        assignment: params.assignment,
+      });
+      finalResult = reply;
+      noteAssistantOutput(reply);
+      return;
+    }
     const chatAuth = await resolveChatCompletionAuth(modelId);
     const model = chatModelForAuth(modelId, chatAuth);
-    const tools = openAiToolsForAde();
+    const readOnly = params.assignment?.readOnly;
+    const tools = openAiToolsForAde().filter((tool) => !readOnly || READ_ONLY_TOOLS.has(tool.function.name));
 
     const lastUser = [...thread].reverse().find((m) => m.role === "user");
     const rawUserText = lastUser?.role === "user" ? lastUser.content : "";
@@ -152,7 +178,8 @@ export async function runAssistantTurn(params: Params) {
 
     let systemSuffix = formatSkillsSystemHint();
 
-    if (searchSeed) {
+    const libraryRequested = /\basset library\b/i.test(rawUserText);
+    if (searchSeed && !readOnly && (mentionMeta.forceWeb || (!params.assignment?.skipSearchGate && !libraryRequested))) {
       let gate = { search: false, query: "" };
       const skipGate = mentionMeta.forceWeb === true;
       if (!skipGate) {
@@ -203,7 +230,7 @@ export async function runAssistantTurn(params: Params) {
                 : c,
             ),
           );
-          systemSuffix = `\n\n${WEB_SEARCH_INSTRUCTIONS}\n\n${formatSearchContext(hits)}`;
+          systemSuffix += `\n\n${WEB_SEARCH_INSTRUCTIONS}\n\n${formatSearchContext(hits)}`;
           debugLog("info", "web-pipeline", "injected search context", {
             query,
             hits: hits.length,
@@ -229,6 +256,8 @@ export async function runAssistantTurn(params: Params) {
       }
     }
 
+    if (params.signal?.aborted) return;
+    if (params.assignment?.instructions) systemSuffix += `\n\n${params.assignment.instructions}`;
     let apiMessages = await uiMessagesToApi(thread, {
       systemSuffix,
       lastUserCleanText:
@@ -236,12 +265,24 @@ export async function runAssistantTurn(params: Params) {
           ? mentionMeta.cleanText
           : undefined,
     });
+    const notes = contributorNotes(params.assignment);
+    const latest = apiMessages[apiMessages.length - 1];
+    if (notes && latest?.role === "user") {
+      latest.content = typeof latest.content === "string"
+        ? `${latest.content}\n\n${notes}`
+        : [...latest.content, { type: "text", text: notes }];
+    }
     let turnTextPartId: string | null = null;
     const loadedSkillIds = new Set<string>();
     let exploreOnlyRounds = 0;
+    let followUp: ParsedOfferFollowUp | null = null;
+    const fileChanges = new Map<string, "create" | "edit" | "delete">();
+    let successfulTools = 0;
+    let lastToolError = "";
 
     const EXPLORATION_TOOL_NAMES = new Set([
       "web_fetch",
+      "search_assets",
       "list_directory",
       "read_file",
       "search_files",
@@ -282,8 +323,9 @@ export async function runAssistantTurn(params: Params) {
     const pushTurnText = (fullText: string) => {
       if (!fullText) return;
       if (!turnTextPartId) {
-        turnTextPartId = newMessageId();
-        setStreamingTextPartId(turnTextPartId);
+        const id = newMessageId();
+        turnTextPartId = id;
+        setStreamingTextPartId(id);
         setChats((prev) =>
           prev.map((c) =>
             c.id === chatId
@@ -291,7 +333,7 @@ export async function runAssistantTurn(params: Params) {
                   ...c,
                   messages: appendAssistantPart(c.messages, assistantId, {
                     type: "text",
-                    id: turnTextPartId!,
+                    id,
                     content: fullText,
                   }),
                 }
@@ -443,11 +485,146 @@ export async function runAssistantTurn(params: Params) {
       }
     };
 
-    const toolRoundCap = getMaxToolRoundsCap();
+    const streamReply = (
+      messages: ApiChatMessage[],
+      availableTools: typeof tools,
+      onTextDelta: (delta: string) => void,
+    ) => {
+      const options = {
+        model,
+        messages,
+        tools: availableTools,
+        signal: params.signal,
+        onTextDelta,
+      };
+      return chatAuth.transport === "codex_subscription"
+        ? streamOpenAiCodexChat({
+            ...options,
+            accessToken: chatAuth.accessToken,
+            accountId: chatAuth.accountId,
+            onWritePlanToolDelta: availableTools.length ? onWritePlanStreamArgs : undefined,
+          })
+        : chatAuth.provider === "openai"
+          ? streamOpenAiChat({
+              ...options,
+              headers: chatAuth.headers,
+              onToolCallsUpdate: availableTools.length ? onToolCallsUpdate : undefined,
+            })
+          : chatAuth.provider === "google"
+            ? streamGoogleChat({
+                ...options,
+                apiKey:
+                  chatAuth.headers.Authorization?.replace(/^Bearer\s+/i, "") ??
+                  "",
+                onToolCallsUpdate: availableTools.length ? onToolCallsUpdate : undefined,
+              })
+            : streamDeepseekChat({
+                ...options,
+                apiKey:
+                  chatAuth.headers.Authorization?.replace(/^Bearer\s+/i, "") ??
+                  "",
+                onToolCallsUpdate: availableTools.length
+                  ? onToolCallsUpdate
+                  : undefined,
+              });
+    };
+
+    const finishReply = (rawText: string): boolean => {
+      let text = rawText.trim();
+      if (followUp && text.endsWith(followUp.question)) {
+        text = text.slice(0, -followUp.question.length).trimEnd();
+      }
+      const { body, offer } = followUp || successfulTools || lastToolError
+        ? splitTrailingFollowUpOffer(text)
+        : { body: text, offer: null };
+      if (offer && !followUp) {
+        followUp = { question: offer, acceptMessage: userReplyForOffer(offer) };
+      }
+      if (!body.trim() && !planCompleteChatAnnounced) return false;
+
+      if (body.trim()) {
+        pushTurnText(body);
+        noteAssistantOutput(body);
+        finalResult = body;
+      } else {
+        clearInterimAssistantText();
+      }
+      setStreamingTextPartId(null);
+
+      if (followUp) {
+        const { question, acceptMessage } = followUp;
+        const partId = newMessageId();
+        setChats((prev) =>
+          prev.map((chat) =>
+            chat.id === chatId
+              ? {
+                  ...chat,
+                  messages: appendAssistantPart(chat.messages, assistantId, {
+                    type: "follow_up_offer",
+                    id: partId,
+                    question,
+                    acceptMessage,
+                  }),
+                }
+              : chat,
+          ),
+        );
+      }
+      return true;
+    };
+
+    const fallbackReply = (): string => {
+      if (fileChanges.size > 0) {
+        const verbs = { create: "Created", edit: "Updated", delete: "Deleted" };
+        const highlights = [...fileChanges].slice(0, 3).map(([path, kind]) =>
+          `${verbs[kind]} ${path.replace(/[\r\n]/g, " ")}.`,
+        );
+        if (fileChanges.size > highlights.length) {
+          const remaining = fileChanges.size - highlights.length;
+          highlights.push(`Also changed ${remaining} more ${remaining === 1 ? "file" : "files"}.`);
+        }
+        if (lastToolError) highlights.push("One of the tool calls reported an error.");
+        return highlights.join(" ");
+      }
+      if (lastToolError) {
+        return `A tool call failed: ${lastToolError.replace(/\s+/g, " ").slice(0, 220)}`;
+      }
+      if (successfulTools) return "I ran the tools shown under Actions and couldn’t generate a summary.";
+      return "I couldn’t generate a reply. Please try again.";
+    };
+
+    const ensureReply = async (text: string) => {
+      if (params.signal?.aborted) return;
+      if (finishReply(text)) return;
+      clearInterimAssistantText();
+
+      try {
+        const response = await streamReply(
+          [
+            ...apiMessages,
+            {
+              role: "system",
+              content: "Give the user a brief final answer to their request in plain language. Report what was done and any unresolved issue based on the tool results. Respond in text, without a tool call or a follow-up offer.",
+            },
+          ],
+          [],
+          () => undefined,
+        );
+        if (params.signal?.aborted) return;
+        if (finishReply(response.content)) return;
+      } catch (error) {
+        if (params.signal?.aborted) return;
+        debugLog("warn", "assistant", "final reply retry failed", String(error));
+      }
+      finishReply(fallbackReply());
+    };
+
+    const configuredRoundCap = getMaxToolRoundsCap();
+    const toolRoundCap = readOnly ? Math.min(configuredRoundCap ?? 6, 6) : configuredRoundCap;
     for (let round = 0; toolRoundCap === null || round < toolRoundCap; round += 1) {
       if (params.signal?.aborted) return;
 
-      planWriteApproved = isPlanWriteUnlocked(params.getMessages());
+      planWriteApproved ||= isPlanWriteUnlocked(params.getMessages());
 
       markInferenceActive();
 
@@ -459,39 +636,7 @@ export async function runAssistantTurn(params: Params) {
         pushTurnText(roundText);
       };
 
-      const streamResult =
-        chatAuth.transport === "codex_subscription"
-          ? await streamOpenAiCodexChat({
-              accessToken: chatAuth.accessToken,
-              accountId: chatAuth.accountId,
-              model,
-              messages: apiMessages,
-              tools,
-              signal: params.signal,
-              onTextDelta,
-              onWritePlanToolDelta: onWritePlanStreamArgs,
-            })
-          : chatAuth.provider === "openai"
-            ? await streamOpenAiChat({
-                headers: chatAuth.headers,
-                model,
-                messages: apiMessages,
-                tools,
-                signal: params.signal,
-                onTextDelta,
-                onToolCallsUpdate,
-              })
-            : await streamDeepseekChat({
-                apiKey:
-                  chatAuth.headers.Authorization?.replace(/^Bearer\s+/i, "") ??
-                  "",
-                model,
-                messages: apiMessages,
-                tools,
-                signal: params.signal,
-                onTextDelta,
-                onToolCallsUpdate,
-              });
+      const streamResult = await streamReply(apiMessages, tools, onTextDelta);
 
       if (params.signal?.aborted) {
         clearInterimAssistantText();
@@ -500,7 +645,7 @@ export async function runAssistantTurn(params: Params) {
 
       setStreamingTextPartId(null);
 
-      const roundContent = roundText || streamResult.content || "";
+      const roundContent = streamResult.content.trim() || roundText.trim();
 
       const assistantApi: ApiChatMessage = {
         role: "assistant",
@@ -508,19 +653,10 @@ export async function runAssistantTurn(params: Params) {
       };
 
       if (streamResult.toolCalls.length === 0) {
-        const finalText = roundContent.trim();
-        if (finalText) {
-          pushTurnText(finalText);
-          noteAssistantOutput(finalText);
-        } else if (!turnTextPartId && streamResult.content?.trim()) {
-          pushTurnText(streamResult.content);
-          noteAssistantOutput(streamResult.content);
-        }
-        setStreamingTextPartId(null);
+        await ensureReply(roundContent);
         return;
       }
 
-      noteAssistantOutput(roundContent);
       clearInterimAssistantText();
 
       const apiToolCalls: ApiToolCall[] = streamResult.toolCalls.map((t) => ({
@@ -532,9 +668,18 @@ export async function runAssistantTurn(params: Params) {
       apiMessages = [...apiMessages, assistantApi];
 
       let roundHadWorkspaceTools = false;
+      let planNeedsMoreWork = false;
 
       for (const call of apiToolCalls) {
         if (params.signal?.aborted) return;
+        if (readOnly && !READ_ONLY_TOOLS.has(call.function.name)) {
+          apiMessages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: "This contributor session only allows workspace inspection.",
+          });
+          continue;
+        }
 
         if (call.function.name === "offer_plan") {
           const parsed = parseOfferPlanTool(call.function.arguments);
@@ -584,6 +729,7 @@ export async function runAssistantTurn(params: Params) {
             ),
           );
           if (decision === "accept") {
+            planNeedsMoreWork = true;
             planWriteApproved = true;
             planDraftTitle = parsed.topic;
             syncPlanToolStatus("");
@@ -635,6 +781,7 @@ export async function runAssistantTurn(params: Params) {
             continue;
           }
           pushPlanDraft(parsed);
+          planNeedsMoreWork = !parsed.complete;
           if (parsed.complete) {
             finishPlanTool();
             announcePlanCompleteInChat(parsed.title);
@@ -657,23 +804,7 @@ export async function runAssistantTurn(params: Params) {
 
         if (call.function.name === "offer_follow_up") {
           const offer = parseOfferFollowUpTool(call.function.arguments);
-          if (offer) {
-            setChats((prev) =>
-              prev.map((c) =>
-                c.id === chatId
-                  ? {
-                      ...c,
-                      messages: appendAssistantPart(c.messages, assistantId, {
-                        type: "follow_up_offer",
-                        id: newMessageId(),
-                        question: offer.question,
-                        acceptMessage: offer.acceptMessage,
-                      }),
-                    }
-                  : c,
-              ),
-            );
-          }
+          if (offer) followUp = offer;
           apiMessages = [
             ...apiMessages,
             {
@@ -717,6 +848,8 @@ export async function runAssistantTurn(params: Params) {
             path = "installed";
           } else if (getSkillIdForToolName(call.function.name)) {
             path = call.function.name;
+          } else if (call.function.name === "search_assets") {
+            path = typeof parsed.query === "string" ? parsed.query.trim() : "Asset Library";
           } else if (
             call.function.name === "web_fetch" &&
             typeof parsed.url === "string"
@@ -1020,19 +1153,26 @@ export async function runAssistantTurn(params: Params) {
           }
         }
 
+        if (result.ok) {
+          successfulTools += 1;
+          if (kind === "create" || kind === "edit" || kind === "delete") {
+            fileChanges.set(path, kind);
+          }
+        } else {
+          lastToolError = result.error;
+        }
+
         const payload = result.ok
           ? result.summary
           : `Error: ${result.error}`;
 
-        const lineStats =
-          result.ok &&
-          (kind === "edit" || kind === "create") &&
-          (result.linesAdded !== undefined || result.linesRemoved !== undefined)
-            ? {
-                linesAdded: result.linesAdded,
-                linesRemoved: result.linesRemoved,
-              }
-            : undefined;
+        const toolDetails = result.ok
+          ? {
+              linesAdded: result.linesAdded,
+              linesRemoved: result.linesRemoved,
+              editDiffId: result.editDiffId,
+            }
+          : { failed: true };
 
         setChats((prev) =>
           prev.map((c) =>
@@ -1043,7 +1183,7 @@ export async function runAssistantTurn(params: Params) {
                     c.messages,
                     assistantId,
                     toolUiId,
-                    lineStats,
+                    toolDetails,
                   ),
                 }
               : c,
@@ -1060,7 +1200,12 @@ export async function runAssistantTurn(params: Params) {
         ];
       }
 
-      if (!roundHadWorkspaceTools) return;
+      if (!roundHadWorkspaceTools && !planNeedsMoreWork) {
+        await ensureReply(roundContent);
+        return;
+      }
+
+      noteAssistantOutput(roundContent);
 
       const roundToolNames = apiToolCalls.map((t) => t.function.name);
       const exploreOnly = roundToolNames.every((n) =>
@@ -1076,30 +1221,29 @@ export async function runAssistantTurn(params: Params) {
           ...apiMessages,
           {
             role: "system",
-            content:
-              "You have done several read-only / fetch rounds. Stop listing and fetching. Implement with edit_file or create_file, or give the user a concise answer with what you have.",
+            content: readOnly
+              ? "Finish with concise findings based on the information you gathered."
+              : "You have done several read-only / fetch rounds. Stop listing and fetching. Implement with edit_file or create_file, or give the user a concise answer with what you have.",
           },
         ];
         exploreOnlyRounds = 0;
       }
     }
 
-    appendErrorPart(
-      setChats,
-      chatId,
-      assistantId,
-      toolRoundCap === null
-        ? "Stopped after too many tool rounds."
-        : `Stopped after ${toolRoundCap} tool rounds — raise the cap in Settings → General or ask to continue.`,
-    );
+    const capNote = `I reached the ${toolRoundCap} tool-round limit.`;
+    if (readOnly) {
+      await ensureReply("");
+    } else {
+      finishReply(fileChanges.size ? `${fallbackReply()} ${capNote}` : capNote);
+    }
   } catch (err) {
     setStreamingTextPartId(null);
     if (params.signal?.aborted) return;
     const message = err instanceof Error ? err.message : String(err);
-    if (message === "Cancelled" || message.includes("aborted")) return;
     debugLog("error", "assistant", "turn failed", message);
     appendErrorPart(setChats, chatId, assistantId, message);
   } finally {
+    if (!params.signal?.aborted) params.onResult?.(finalResult);
     const finalizePlanId = planPartId;
     if (finalizePlanId && !params.signal?.aborted) {
       setChats((prev) =>

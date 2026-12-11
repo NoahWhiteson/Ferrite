@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { getModel, type ModelId, type ModelProvider } from "./models";
+import { getModel, type ModelId, type ModelSource } from "./models";
 import { ensureOpenAiChatGptSession, hasOpenAiChatGptLink } from "./openaiSession";
 
 const STORAGE_KEY = "ade-codex-models-cache";
@@ -112,7 +112,7 @@ export function resolveCodexApiModel(id: ModelId): string {
 
 export function searchGateCodexModel(id: ModelId): string {
   const slugs = codexSlugSet();
-  const prefer: ModelId[] = ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"];
+  const prefer: ModelId[] = ["gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"];
   for (const candidate of prefer) {
     if (slugs?.has(candidate)) return candidate;
     if (getModel(candidate).provider === "openai" && !slugs) return candidate;
@@ -128,7 +128,7 @@ export function isOpenAiModelInCodexCatalog(id: ModelId): boolean {
   return slugs.has(id);
 }
 
-export function filterModelsForCodexSubscription<T extends { id: ModelId; provider: ModelProvider }>(
+export function filterModelsForCodexSubscription<T extends { id: ModelId; provider: ModelSource }>(
   models: T[],
 ): T[] {
   if (!hasOpenAiChatGptLink()) return models;
