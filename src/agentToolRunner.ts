@@ -1,3 +1,4 @@
+import { searchAssetLibrary } from "./assetLibrary";
 import { BASIC_AGENT_TOOLS, type ToolActionKind } from "./agentToolActions";
 import {
   DISALLOWED_SEARCH_SHELL_MESSAGE,
@@ -18,7 +19,6 @@ import {
   renameChatByAgent,
   searchChatsForAgent,
 } from "./chatAgentBridge";
-import { countLineChanges } from "./fileLineStats";
 import { debugLog } from "./debugLog";
 import { getSkillIdForToolName } from "./skillCatalog";
 import { listSkillsForAgent, useSkillForAgent } from "./skillStore";
@@ -40,6 +40,7 @@ export type ToolRunResult =
       summary: string;
       linesAdded?: number;
       linesRemoved?: number;
+      editDiffId?: string | null;
     }
   | { ok: false; error: string };
 
@@ -281,6 +282,15 @@ async function runAgentToolByNameImpl(
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return { kind, path: command, result: { ok: false, error: message } };
+    }
+  }
+
+  if (kind === "asset_search") {
+    const path = typeof args.query === "string" ? args.query.trim() : "Asset Library";
+    try {
+      return { kind, path, result: { ok: true, summary: await searchAssetLibrary(args) } };
+    } catch (error) {
+      return { kind, path, result: { ok: false, error: String(error) } };
     }
   }
 
@@ -660,35 +670,24 @@ export async function runAgentTool(
         return { ok: true, summary: clipped };
       }
       case "edit":
-      case "create": {
-        if (request.content == null) {
+      case "create":
+      case "delete": {
+        if (request.kind !== "delete" && request.content == null) {
           return { ok: false, error: "content is required" };
         }
-        let before = "";
-        if (request.kind === "edit") {
-          try {
-            before = await invoke<string>("workspace_read_file", {
-              path: request.path,
-            });
-          } catch {
-            before = "";
-          }
-        }
-        const { added, removed } = countLineChanges(before, request.content);
-        await invoke("workspace_write_file", {
+        const change = await invoke<{
+          linesAdded?: number;
+          linesRemoved?: number;
+          editDiffId: string | null;
+        }>("workspace_apply_file_change", {
           path: request.path,
-          content: request.content,
+          content: request.kind === "delete" ? null : request.content,
         });
         return {
           ok: true,
-          summary: `Wrote ${request.path}`,
-          linesAdded: added,
-          linesRemoved: removed,
+          summary: `${request.kind === "delete" ? "Deleted" : "Wrote"} ${request.path}`,
+          ...change,
         };
-      }
-      case "delete": {
-        await invoke("workspace_delete_file", { path: request.path });
-        return { ok: true, summary: `Deleted ${request.path}` };
       }
       case "list": {
         const listing = await invoke<string>("workspace_list_directory", {

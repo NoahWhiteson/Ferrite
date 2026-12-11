@@ -78,13 +78,15 @@ export function ShopView() {
                   <span className="shop__installed-name">{skill.name}</span>
                   <span className="shop__installed-id">{skill.id}</span>
                 </div>
-                <button
-                  type="button"
-                  className="shop__installed-remove"
-                  onClick={() => uninstallSkill(skill.id)}
-                >
-                  Remove
-                </button>
+                {skill.builtIn ? <span className="shop__muted">Built in</span> : (
+                  <button
+                    type="button"
+                    className="shop__installed-remove"
+                    onClick={() => uninstallSkill(skill.id)}
+                  >
+                    Remove
+                  </button>
+                )}
               </li>
             ))}
           </ul>

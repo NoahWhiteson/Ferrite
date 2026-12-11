@@ -1,4 +1,13 @@
 import type { SkillCatalogItem } from "./skillTypes";
+import assetLibraryInstructions from "./skills/asset-library/SKILL.md?raw";
+import gradientDesignInstructions from "./skills/gradient-design/SKILL.md?raw";
+
+function skillBody(raw: string) {
+  return raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+}
+
+export const ASSET_LIBRARY_INSTRUCTIONS = skillBody(assetLibraryInstructions);
+export const GRADIENT_DESIGN_INSTRUCTIONS = skillBody(gradientDesignInstructions);
 
 const ADE_DESIGN_SKILL_PREAMBLE = `## Ferrite ADE adapter
 This skill is the Margin AI visual-design prompt library. Ferrite does **not** expose Margin canvas tools (\`add_element\`, \`preview_design\`, \`set_design_structure\`, marketplace assets, etc.). When the user asks for UI, landing pages, or product design **in their codebase**, apply the **process, typography, spacing, color, hierarchy, and critique habits** below while implementing with normal Ferrite tools (\`read_file\`, \`edit_file\`, React/CSS in the repo). Only invoke Margin-specific tool names if the user is explicitly working in Margin, not ADE.
@@ -12,6 +21,30 @@ This skill is the Margin AI visual-design prompt library. Ferrite does **not** e
 const DESIGN_SKILL_BYTES = 449_408;
 
 export const SKILL_CATALOG: SkillCatalogItem[] = [
+  {
+    id: "asset-library",
+    toolName: "asset_library_skill",
+    name: "Asset Library",
+    description: "Finds curated images for website heroes, backgrounds, and sections by subject, color, mood, and layout.",
+    version: "1.0.0",
+    uploadedBy: "Ferrite Team",
+    thumbnailSrc: "/skills/asset-library.jpg",
+    sizeBytes: new TextEncoder().encode(assetLibraryInstructions).length,
+    instructions: ASSET_LIBRARY_INSTRUCTIONS,
+    builtIn: true,
+  },
+  {
+    id: "gradient-design",
+    toolName: "gradient_design_skill",
+    name: "Gradient Design",
+    description: "Builds atmospheric CSS gradient backgrounds and matches reference lighting, color, and composition.",
+    version: "1.0.0",
+    uploadedBy: "Ferrite Team",
+    thumbnailSrc: "/skills/gradient-design.jpg",
+    sizeBytes: new TextEncoder().encode(gradientDesignInstructions).length,
+    instructions: GRADIENT_DESIGN_INSTRUCTIONS,
+    builtIn: true,
+  },
   {
     id: "margin-ai-design",
     toolName: "design_skill",
@@ -45,6 +78,8 @@ export function getCatalogSkillByToolName(
 export async function loadCatalogSkillInstructions(
   skillId: string,
 ): Promise<string | null> {
+  const builtIn = SKILL_CATALOG.find((skill) => skill.id === skillId && skill.builtIn);
+  if (builtIn?.instructions) return builtIn.instructions;
   if (skillId === "margin-ai-design") {
     const mod = await import("./skills/margin-ai-full-design-prompts.txt?raw");
     return `${ADE_DESIGN_SKILL_PREAMBLE}${mod.default}`;

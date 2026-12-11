@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Brain02Icon, Search01Icon } from "@hugeicons/core-free-icons";
-import { MODEL_GROUPS } from "./models";
+import { agentModelRoute, getModelGroups, MODEL_SOURCE_LABELS } from "./models";
 import { setModelVisible, visibleModelCount } from "./modelVisibility";
 import { ModelIcon } from "./ModelIcon";
+import { CursorConnectCard } from "./CursorConnectCard";
+import { OpenCodeConnectCard } from "./OpenCodeConnectCard";
 import {
   loadModelsSettings,
   saveModelsSettings,
@@ -15,7 +17,7 @@ import { ProviderConnectCard } from "./ProviderConnectCard";
 import { useModelProviders } from "./useModelProviders";
 import { useModelVisibility } from "./useModelVisibility";
 
-export function SettingsModelsPanel() {
+export function SettingsModelsPanel({ workspacePath }: { workspacePath: string }) {
   const visible = useModelVisibility();
   const providers = useModelProviders();
   const visibleCount = visibleModelCount();
@@ -33,8 +35,9 @@ export function SettingsModelsPanel() {
 
   const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return MODEL_GROUPS;
-    return MODEL_GROUPS.map((group) => ({
+    const groups = getModelGroups();
+    if (!q) return groups;
+    return groups.map((group) => ({
       ...group,
       models: group.models.filter(
         (m) =>
@@ -43,7 +46,7 @@ export function SettingsModelsPanel() {
           group.title.toLowerCase().includes(q),
       ),
     })).filter((group) => group.models.length > 0);
-  }, [query]);
+  }, [query, visible]);
 
   const totalMatches = filteredGroups.reduce((n, g) => n + g.models.length, 0);
 
@@ -52,7 +55,7 @@ export function SettingsModelsPanel() {
       <section className="settings-section settings-models-providers">
         <h3 className="settings-section__label">Providers</h3>
         <p className="settings-section__hint">
-          Sign in with ChatGPT (Codex), import Claude Code, or paste API keys.
+          Connect an account or add an API key.
           Credentials stay on this device.
         </p>
         <div className="provider-cards">
@@ -63,6 +66,8 @@ export function SettingsModelsPanel() {
               account={providers[config.id]}
             />
           ))}
+          <CursorConnectCard />
+          <OpenCodeConnectCard workspacePath={workspacePath} />
         </div>
       </section>
 
@@ -111,19 +116,19 @@ export function SettingsModelsPanel() {
                       className="settings-row settings-models-row"
                     >
                       <div className="settings-models-row__lead">
-                        <ModelIcon provider={model.provider} />
+                        <ModelIcon provider={model.provider} brand={model.brand} />
                         <div className="settings-row__text">
                           <span className="settings-row__title">
                             {model.label}
                           </span>
                           <span className="settings-row__desc">
-                            {model.points} pts per message
+                            {agentModelRoute(model.id) ? `Provided via ${MODEL_SOURCE_LABELS[model.provider]}` : `${model.points} pts per message`}
                           </span>
                         </div>
                       </div>
                       <div className="settings-row__control">
                         <SettingsToggle
-                          label={`Show ${model.label} in picker`}
+                          label={`Show ${model.label}${agentModelRoute(model.id) ? ` via ${MODEL_SOURCE_LABELS[model.provider]}` : ""} in picker`}
                           checked={on}
                           disabled={onlyOneLeft}
                           onChange={(next) => setModelVisible(model.id, next)}

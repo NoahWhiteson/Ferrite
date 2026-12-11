@@ -1,4 +1,5 @@
 import { BASIC_AGENT_TOOLS } from "./agentToolActions";
+import { isJevActive } from "./settingsExperimental";
 import { SKILL_CATALOG } from "./skillCatalog";
 import { loadInstalledSkills } from "./skillStore";
 
@@ -80,7 +81,7 @@ const GROUP_TOOL_NAMES: Array<{
     id: "skills",
     title: "Skills & follow-ups",
     description: "Shop skills and in-chat Tab follow-up offers.",
-    names: ["list_skills", "offer_follow_up", "offer_plan", "write_plan"],
+    names: ["search_assets", "list_skills", "offer_follow_up", "offer_plan", "write_plan"],
   },
 ];
 
@@ -108,15 +109,27 @@ function toolByName(name: string): CatalogTool | null {
         "Write markdown plan content in the Plan side panel (title, emoji, body).",
     };
   }
+  if (name === "jev_context") {
+    return {
+      name: "jev_context",
+      description:
+        "TypeSafe Jev: focused workspace snippets for a query (Experimental; only when Jev is enabled).",
+    };
+  }
   return null;
 }
 
 export function getAgentToolGroups(): AgentToolGroup[] {
+  const workspaceNames = [
+    ...GROUP_TOOL_NAMES.find((g) => g.id === "workspace")!.names,
+    ...(isJevActive() ? (["jev_context"] as const) : []),
+  ];
+
   const groups: AgentToolGroup[] = GROUP_TOOL_NAMES.map((g) => ({
     id: g.id,
     title: g.title,
     description: g.description,
-    tools: g.names
+    tools: (g.id === "workspace" ? workspaceNames : g.names)
       .map((name) => toolByName(name))
       .filter((t): t is CatalogTool => t !== null),
   }));

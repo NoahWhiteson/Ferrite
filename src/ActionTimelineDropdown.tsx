@@ -5,9 +5,11 @@ import { useMemo, useState } from "react";
 import { toolActionIcon, toolActionLabel } from "./agentToolActions";
 import type { AssistantToolPart } from "./chatStore";
 import { ToolLineDiff, showsLineDiff } from "./ToolLineDiff";
+import { canPreviewTool } from "./fileViewer";
 
 type Props = {
   tools: AssistantToolPart[];
+  onOpenFile?: (tool: AssistantToolPart) => void;
 };
 
 function sortTimeline(tools: AssistantToolPart[]): AssistantToolPart[] {
@@ -16,7 +18,30 @@ function sortTimeline(tools: AssistantToolPart[]): AssistantToolPart[] {
   );
 }
 
-export function ActionTimelineDropdown({ tools }: Props) {
+function TimelineEntry({ tool, onOpen }: { tool: AssistantToolPart; onOpen?: () => void }) {
+  const content = (
+    <>
+      <HugeiconsIcon icon={toolActionIcon(tool.kind)} size={15} strokeWidth={2} className="action-timeline__step-icon" />
+      <span className="action-timeline__step-label">
+        {toolActionLabel(tool.kind, tool.path)}
+        {tool.status === "done" && showsLineDiff(tool.kind, tool.linesAdded, tool.linesRemoved) ? (
+          <ToolLineDiff
+            className="action-timeline__step-diff"
+            linesAdded={tool.linesAdded}
+            linesRemoved={tool.linesRemoved}
+          />
+        ) : null}
+      </span>
+    </>
+  );
+  return onOpen ? (
+    <button type="button" className="action-timeline__entry action-timeline__entry--openable" onClick={onOpen}>
+      {content}
+    </button>
+  ) : <div className="action-timeline__entry">{content}</div>;
+}
+
+export function ActionTimelineDropdown({ tools, onOpenFile }: Props) {
   const [open, setOpen] = useState(false);
   const sorted = useMemo(() => sortTimeline(tools), [tools]);
 
@@ -81,23 +106,10 @@ export function ActionTimelineDropdown({ tools }: Props) {
                     ease: "easeOut",
                   }}
                 >
-                  <HugeiconsIcon
-                    icon={toolActionIcon(tool.kind)}
-                    size={15}
-                    strokeWidth={2}
-                    className="action-timeline__step-icon"
+                  <TimelineEntry
+                    tool={tool}
+                    onOpen={onOpenFile && canPreviewTool(tool) ? () => onOpenFile(tool) : undefined}
                   />
-                  <span className="action-timeline__step-label">
-                    {toolActionLabel(tool.kind, tool.path)}
-                    {tool.status === "done" &&
-                    showsLineDiff(tool.kind, tool.linesAdded, tool.linesRemoved) ? (
-                      <ToolLineDiff
-                        className="action-timeline__step-diff"
-                        linesAdded={tool.linesAdded}
-                        linesRemoved={tool.linesRemoved}
-                      />
-                    ) : null}
-                  </span>
                 </motion.li>
               ))}
             </ol>

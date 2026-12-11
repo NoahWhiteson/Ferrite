@@ -30,6 +30,7 @@ import { agentModelRoute, type ModelId } from "./models";
 import { runAcpTurn } from "./acpTurn";
 import {
   appendAssistantPart,
+  markAssistantJevUsed,
   markAssistantToolDone,
   newMessageId,
   removeAssistantTextPart,
@@ -81,6 +82,13 @@ import { getMaxToolRoundsCap } from "./settingsGeneral";
 import { recordUsageOutput } from "./usageLedger";
 import { getSkillIdForToolName } from "./skillCatalog";
 import { formatSkillsSystemHint } from "./skillStore";
+import {
+  buildJevInjection,
+  JEV_AGENT_HINT,
+  runJevContextTool,
+} from "./jevContext";
+import { recordJevSavings } from "./jevSavings";
+import { isJevActive } from "./settingsExperimental";
 
 type SetChats = (fn: (prev: Chat[]) => Chat[]) => void;
 
@@ -119,7 +127,17 @@ function addToolPart(
   );
 }
 
-const READ_ONLY_TOOLS = new Set(["list_directory", "read_file", "search_files", "grep", "glob_files", "search_assets", "asset_library_skill", "gradient_design_skill"]);
+const READ_ONLY_TOOLS = new Set([
+  "list_directory",
+  "read_file",
+  "search_files",
+  "grep",
+  "glob_files",
+  "search_assets",
+  "jev_context",
+  "asset_library_skill",
+  "gradient_design_skill",
+]);
 
 export async function runAssistantTurn(params: Params) {
   const { chatId, assistantId, modelId, setChats, setStreamingTextPartId } =
@@ -177,6 +195,35 @@ export async function runAssistantTurn(params: Params) {
     const searchSeed = mentionMeta.cleanText || rawUserText;
 
     let systemSuffix = formatSkillsSystemHint();
+    if (isJevActive()) {
+      systemSuffix += JEV_AGENT_HINT;
+    }
+
+    if (searchSeed && !readOnly && params.workspacePath) {
+      try {
+        const jev = await buildJevInjection(searchSeed);
+        if (jev) {
+          systemSuffix += jev.suffix;
+          recordJevSavings(jev.tokensSaved, jev.usdSaved);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: markAssistantJevUsed(c.messages, assistantId),
+                  }
+                : c,
+            ),
+          );
+          debugLog("info", "jev", "injected context", {
+            files: jev.selectedPaths.length,
+            tokensSaved: jev.tokensSaved,
+          });
+        }
+      } catch (err) {
+        debugLog("warn", "jev", "context build failed", err);
+      }
+    }
 
     const libraryRequested = /\basset library\b/i.test(rawUserText);
     if (searchSeed && !readOnly && (mentionMeta.forceWeb || (!params.assignment?.skipSearchGate && !libraryRequested))) {
@@ -297,6 +344,7 @@ export async function runAssistantTurn(params: Params) {
       "search_chats",
       "read_terminal",
       "diff_file",
+      "jev_context",
     ]);
 
     const clearInterimAssistantText = () => {
@@ -797,6 +845,84 @@ export async function runAssistantTurn(params: Params) {
               content: parsed.complete
                 ? `Plan saved in the Plan panel.${savedNote} ADE posted a short completion message in chat for the user. Do not repeat that announcement — wait for Build It! before large implementation.`
                 : `Plan panel updated.${savedNote} Call write_plan again with more content or complete:true when finished.`,
+            },
+          ];
+          continue;
+        }
+
+        if (call.function.name === "jev_context") {
+          let focusQuery = "";
+          try {
+            const jevArgs = JSON.parse(call.function.arguments) as {
+              query?: string;
+            };
+            focusQuery =
+              typeof jevArgs.query === "string" ? jevArgs.query.trim() : "";
+          } catch {
+            focusQuery = "";
+          }
+
+          const toolUiId = newMessageId();
+          addToolPart(setChats, chatId, assistantId, {
+            type: "tool",
+            id: toolUiId,
+            kind: "jev",
+            path: focusQuery || "workspace",
+            status: "running",
+          });
+
+          const jevOut = await runJevContextTool(focusQuery);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: markAssistantToolDone(
+                      c.messages,
+                      assistantId,
+                      toolUiId,
+                    ),
+                  }
+                : c,
+            ),
+          );
+
+          if (!jevOut.ok) {
+            lastToolError = jevOut.error;
+            apiMessages = [
+              ...apiMessages,
+              {
+                role: "tool",
+                tool_call_id: call.id,
+                content: `Error: ${jevOut.error}`,
+              },
+            ];
+            continue;
+          }
+
+          recordJevSavings(jevOut.tokensSaved, jevOut.usdSaved);
+          setChats((prev) =>
+            prev.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: markAssistantJevUsed(c.messages, assistantId),
+                  }
+                : c,
+            ),
+          );
+          successfulTools += 1;
+          debugLog("info", "jev", "tool context", {
+            query: focusQuery,
+            files: jevOut.paths.length,
+          });
+
+          apiMessages = [
+            ...apiMessages,
+            {
+              role: "tool",
+              tool_call_id: call.id,
+              content: `${jevOut.content}\n\n(${jevOut.paths.length} files selected. Use read_file only for paths not listed.)`,
             },
           ];
           continue;

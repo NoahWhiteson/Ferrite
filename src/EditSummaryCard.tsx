@@ -1,6 +1,7 @@
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
   ArrowDown01Icon,
+  ArrowRight01Icon,
   ArrowTurnBackwardIcon,
   FileEditIcon,
   Folder01Icon,
@@ -21,7 +22,7 @@ import { isTauriApp } from "./projectPaths";
 
 type Props = {
   items: FileEditSummaryItem[];
-  workspacePath: string;
+  onReviewFile?: (item: FileEditSummaryItem) => void;
 };
 
 function fileRowIcon(path: string) {
@@ -29,42 +30,12 @@ function fileRowIcon(path: string) {
   return FileEditIcon;
 }
 
-async function resolveAbsolutePath(
-  workspacePath: string,
-  relativePath: string,
-): Promise<string | null> {
-  const rel = relativePath.trim().replace(/^\/+/, "");
-  if (!rel) return null;
-  if (!isTauriApp()) return null;
+async function revealInFolder(path: string) {
   try {
-    const root = (await invoke<string>("workspace_root_path", {})).replace(
-      /\/+$/,
-      "",
-    );
-    return `${root}/${rel}`;
-  } catch {
-    const base = workspacePath.trim().replace(/\/+$/, "");
-    if (!base) return null;
-    return `${base}/${rel}`;
+    await invoke("workspace_reveal_file", { path });
+  } catch (error) {
+    window.alert(error instanceof Error ? error.message : String(error));
   }
-}
-
-async function revealInFolder(workspacePath: string, relativePath: string) {
-  if (!isTauriApp()) return;
-  const abs = await resolveAbsolutePath(workspacePath, relativePath);
-  if (!abs) return;
-  const escaped = abs.replace(/"/g, '\\"');
-  await invoke<string>("workspace_run_command", {
-    command: `open -R "${escaped}"`,
-  });
-}
-
-async function openFile(workspacePath: string, relativePath: string) {
-  if (!isTauriApp()) return;
-  const abs = await resolveAbsolutePath(workspacePath, relativePath);
-  if (!abs) return;
-  const { openUrl } = await import("@tauri-apps/plugin-opener");
-  await openUrl(`file://${abs}`);
 }
 
 const LIST_EXPAND_EASE = [0.25, 1, 0.5, 1] as const;
@@ -79,12 +50,11 @@ async function undoFileChanges(paths: string[]) {
   });
 }
 
-export function EditSummaryCard({ items, workspacePath }: Props) {
+export function EditSummaryCard({ items, onReviewFile }: Props) {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [undoBusy, setUndoBusy] = useState(false);
   const [commitBusy, setCommitBusy] = useState(false);
   const [listExpanded, setListExpanded] = useState(false);
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
 
   const sortedItems = useMemo(() => sortFileEditsBySize(items), [items]);
   const previewItems = sortedItems.slice(0, EDIT_SUMMARY_PREVIEW_COUNT);
@@ -98,21 +68,11 @@ export function EditSummaryCard({ items, workspacePath }: Props) {
 
   useEffect(() => {
     setListExpanded(false);
-    setExpandedPaths(new Set());
   }, [itemsKey]);
 
   const totals = useMemo(() => sumFileEditLines(items), [items]);
   const label =
     items.length === 1 ? "Edited 1 file" : `Edited ${items.length} files`;
-
-  const toggleRow = (path: string) => {
-    setExpandedPaths((prev) => {
-      const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
-      return next;
-    });
-  };
 
   const onUndo = useCallback(async () => {
     if (undoBusy) return;
@@ -127,12 +87,7 @@ export function EditSummaryCard({ items, workspacePath }: Props) {
     }
   }, [items, undoBusy]);
 
-  const onReviewPrimary = useCallback(() => {
-    void openFile(workspacePath, sortedItems[0]?.path ?? "");
-  }, [sortedItems, workspacePath]);
-
   const renderFileRow = (item: FileEditSummaryItem, index?: number) => {
-    const expanded = expandedPaths.has(item.path);
     return (
       <motion.li
         key={item.path}
@@ -151,40 +106,35 @@ export function EditSummaryCard({ items, workspacePath }: Props) {
             : undefined
         }
       >
-        <HugeiconsIcon
-          icon={fileRowIcon(item.path)}
-          size={16}
-          strokeWidth={2}
-          className="edit-summary__file-icon"
-        />
-        <span
-          className={`edit-summary__path${expanded ? " edit-summary__path--expanded" : ""}`}
-          title={item.path}
+        <button
+          type="button"
+          className="edit-summary__file-main"
+          aria-label={`Review changes to ${item.path}`}
+          disabled={!onReviewFile}
+          onClick={() => onReviewFile?.(item)}
         >
-          {item.path}
-        </span>
-        <ToolLineDiff
-          linesAdded={item.linesAdded}
-          linesRemoved={item.linesRemoved}
-          className="edit-summary__diff"
-        />
+          <HugeiconsIcon
+            icon={fileRowIcon(item.path)}
+            size={16}
+            strokeWidth={2}
+            className="edit-summary__file-icon"
+          />
+          <span className="edit-summary__path" title={item.path}>{item.path}</span>
+          <ToolLineDiff
+            linesAdded={item.linesAdded}
+            linesRemoved={item.linesRemoved}
+            className="edit-summary__diff"
+          />
+          <HugeiconsIcon icon={ArrowRight01Icon} size={13} strokeWidth={2} aria-hidden="true" />
+        </button>
         <button
           type="button"
           className="edit-summary__icon-btn"
           aria-label={`Reveal ${item.path} in folder`}
           disabled={!isTauriApp()}
-          onClick={() => void revealInFolder(workspacePath, item.path)}
+          onClick={() => void revealInFolder(item.path)}
         >
           <HugeiconsIcon icon={Folder01Icon} size={16} strokeWidth={2} />
-        </button>
-        <button
-          type="button"
-          className={`edit-summary__icon-btn edit-summary__chevron${expanded ? " edit-summary__chevron--open" : ""}`}
-          aria-expanded={expanded}
-          aria-label={`Toggle ${item.path}`}
-          onClick={() => toggleRow(item.path)}
-        >
-          <HugeiconsIcon icon={ArrowDown01Icon} size={14} strokeWidth={2} />
         </button>
       </motion.li>
     );
@@ -279,8 +229,8 @@ export function EditSummaryCard({ items, workspacePath }: Props) {
             <button
               type="button"
               className="edit-summary__btn edit-summary__btn--primary"
-              onClick={() => void onReviewPrimary()}
-              disabled={!isTauriApp()}
+              onClick={() => onReviewFile?.(sortedItems[0])}
+              disabled={!onReviewFile || !sortedItems.length}
             >
               Review
             </button>
@@ -289,6 +239,7 @@ export function EditSummaryCard({ items, workspacePath }: Props) {
               className="edit-summary__btn edit-summary__btn--primary edit-summary__btn--chevron"
               aria-expanded={reviewOpen}
               aria-label="Review options"
+              disabled={!onReviewFile}
               onClick={() => setReviewOpen((v) => !v)}
             >
               <HugeiconsIcon icon={ArrowDown01Icon} size={14} strokeWidth={2} />
@@ -303,7 +254,7 @@ export function EditSummaryCard({ items, workspacePath }: Props) {
                       className="edit-summary__review-item"
                       onClick={() => {
                         setReviewOpen(false);
-                        void openFile(workspacePath, item.path);
+                        onReviewFile?.(item);
                       }}
                     >
                       {item.path}

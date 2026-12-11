@@ -95,7 +95,7 @@ export function ShopSkillCard({
         disabled={installed || installing}
         onClick={onInstall}
       >
-        {installed ? "Installed" : installing ? "Installing…" : "Install"}
+        {skill.builtIn ? "Built in" : installed ? "Installed" : installing ? "Installing…" : "Install"}
       </button>
     </article>
   );

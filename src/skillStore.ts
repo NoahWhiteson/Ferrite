@@ -24,7 +24,10 @@ function writeInstalled(skills: InstalledSkill[]): void {
 }
 
 export function loadInstalledSkills(): InstalledSkill[] {
-  return readInstalledRaw();
+  const builtIns = SKILL_CATALOG.flatMap((skill): InstalledSkill[] => skill.builtIn
+    ? [{ ...skill, installedAt: 0, instructions: skill.instructions ?? "" }] : []);
+  const ids = new Set(builtIns.map((skill) => skill.id));
+  return [...builtIns, ...readInstalledRaw().filter((skill) => !ids.has(skill.id))];
 }
 
 export function getCatalogSkill(id: string): SkillCatalogItem | undefined {
@@ -34,6 +37,7 @@ export function getCatalogSkill(id: string): SkillCatalogItem | undefined {
 export async function installSkill(skillId: string): Promise<InstalledSkill | null> {
   const catalog = getCatalogSkill(skillId);
   if (!catalog) return null;
+  if (catalog.builtIn) return getInstalledSkill(skillId) ?? null;
   const instructions =
     (await loadCatalogSkillInstructions(skillId)) ??
     (typeof catalog.instructions === "string" ? catalog.instructions : "");
@@ -48,11 +52,12 @@ export async function installSkill(skillId: string): Promise<InstalledSkill | nu
 }
 
 export function uninstallSkill(skillId: string): void {
+  if (getCatalogSkill(skillId)?.builtIn) return;
   writeInstalled(readInstalledRaw().filter((s) => s.id !== skillId));
 }
 
 export function getInstalledSkill(skillId: string): InstalledSkill | undefined {
-  return readInstalledRaw().find((s) => s.id === skillId);
+  return loadInstalledSkills().find((s) => s.id === skillId);
 }
 
 export function listSkillsForAgent(): {
@@ -61,7 +66,7 @@ export function listSkillsForAgent(): {
   name: string;
   description: string;
 }[] {
-  return readInstalledRaw().map((s) => {
+  return loadInstalledSkills().map((s) => {
     const cat = getCatalogSkill(s.id);
     return {
       id: s.id,
@@ -75,7 +80,7 @@ export function listSkillsForAgent(): {
 export function useSkillForAgent(skillId: string): { ok: true; summary: string } | { ok: false; error: string } {
   const skill = getInstalledSkill(skillId.trim());
   if (!skill) {
-    const installed = readInstalledRaw();
+    const installed = loadInstalledSkills();
     if (installed.length === 0) {
       return {
         ok: false,
@@ -102,11 +107,11 @@ export function formatSkillsSystemHint(): string {
   if (installed.length === 0) {
     return "\n\n## Skills\nNone installed. User can add skills from **Shop**.";
   }
-  return `\n\n## Skills (installed)\n${installed
+  return `\n\n## Available skills\n${installed
     .map((s) => {
       const cat = getCatalogSkill(s.id);
       const tool = cat?.toolName ?? s.id;
       return `- **${tool}** — ${s.name}: ${s.description}`;
     })
-    .join("\n")}\nCall the matching skill tool (e.g. **design_skill**) before specialized work — not a generic use_skill.`;
+    .join("\n")}\nCall the matching skill tool before specialized work. Use **search_assets** directly when a website or interface needs an image. Use **gradient_design_skill** when creating or matching an atmospheric gradient background.`;
 }

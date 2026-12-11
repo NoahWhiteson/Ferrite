@@ -2,6 +2,7 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { prefetchCodexModelCatalog } from "./codexModels";
+import { prefetchCursorConnection } from "./cursorConnection";
 import { prefetchCodexUsage } from "./codexUsageCache";
 import { repairOpenAiOAuthFromStorage } from "./openaiSession";
 import { applyAppearanceToDocument, loadAppearanceSettings } from "./settingsAppearance";
@@ -18,6 +19,7 @@ if ("__TAURI_INTERNALS__" in window) {
 repairOpenAiOAuthFromStorage();
 void prefetchCodexUsage();
 void prefetchCodexModelCatalog();
+prefetchCursorConnection();
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>

@@ -1,0 +1,298 @@
+.file-viewer {
+  --viewer-border: color-mix(in srgb, var(--text) 9%, transparent);
+  --viewer-paper: color-mix(in srgb, var(--panel) 45%, var(--bg));
+  --viewer-add: #79c99a;
+  --viewer-remove: #f1a09c;
+  --viewer-meta: #a0b8ed;
+  --viewer-keyword: #c6a4ee;
+  --viewer-string: #a5cb91;
+  --viewer-number: #e4b785;
+  --viewer-name: #8dc8eb;
+  --viewer-comment: #9196a3;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px 12px 12px 0;
+}
+
+[data-theme="light"] .file-viewer {
+  --viewer-add: #246f42;
+  --viewer-remove: #a12d32;
+  --viewer-meta: #355788;
+  --viewer-keyword: #733d9b;
+  --viewer-string: #38652d;
+  --viewer-number: #883f15;
+  --viewer-name: #175f89;
+  --viewer-comment: #666e77;
+}
+
+.file-viewer__shell {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border-radius: 16px;
+  background: var(--panel);
+}
+
+.file-viewer__head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 54px;
+  padding: 8px 10px 8px 13px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--viewer-border);
+}
+
+.file-viewer__head > svg {
+  flex: 0 0 auto;
+}
+
+.file-viewer__heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.file-viewer__heading h2,
+.file-viewer__path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.file-viewer__heading h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.file-viewer__path {
+  margin-top: 2px;
+  font-size: 10px;
+}
+
+.file-viewer__close,
+.file-viewer__modes button {
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.file-viewer__close {
+  display: grid;
+  flex: 0 0 30px;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+}
+
+.file-viewer__close:hover,
+.file-viewer__modes button:hover,
+.file-viewer__modes button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
+}
+
+.file-viewer__toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--viewer-border);
+}
+
+.file-viewer__modes {
+  display: flex;
+  gap: 3px;
+}
+
+.file-viewer__modes button {
+  padding: 5px 7px;
+  font: inherit;
+  font-size: 11px;
+}
+
+.file-viewer__toolbar select {
+  min-height: 24px;
+  border: 1px solid var(--viewer-border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+}
+
+.file-viewer__diff-label {
+  margin-inline-start: auto;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.file-viewer__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--viewer-paper);
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 23%, transparent) transparent;
+}
+
+.file-viewer__body::-webkit-scrollbar {
+  display: initial;
+  width: 7px;
+  height: 7px;
+}
+
+.file-viewer__body::-webkit-scrollbar-thumb {
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 23%, transparent);
+}
+
+.file-viewer__body:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.file-viewer__notice {
+  margin: 0;
+  padding: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.file-viewer__source,
+.file-viewer__diff {
+  min-width: 100%;
+  width: max-content;
+  padding-block: 8px;
+  font: 12px / 1.65 ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  tab-size: 4;
+}
+
+.file-viewer__source {
+  display: flex;
+  align-items: stretch;
+}
+
+.file-viewer__source pre,
+.file-viewer__source code,
+.file-viewer__diff code {
+  margin: 0;
+  font: inherit;
+  white-space: pre;
+}
+
+.file-viewer__code {
+  padding-inline: 10px 14px;
+}
+
+.file-viewer__numbers,
+.file-viewer__line {
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+
+.file-viewer__numbers {
+  position: sticky;
+  left: 0;
+  padding-inline: 10px 8px;
+  border-right: 1px solid var(--viewer-border);
+  background: var(--viewer-paper);
+}
+
+.file-viewer__diff-row {
+  display: grid;
+  grid-template-columns: 4ch 4ch 2.5ch minmax(0, 1fr);
+}
+
+.file-viewer__diff {
+  width: 100%;
+}
+
+.file-viewer__diff-row code {
+  padding-inline-end: 14px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.file-viewer__marker {
+  text-align: center;
+  user-select: none;
+}
+
+.file-viewer__diff-row[data-kind="add"] {
+  background: color-mix(in srgb, var(--viewer-add) 15%, transparent);
+}
+
+.file-viewer__diff-row[data-kind="remove"] {
+  background: color-mix(in srgb, var(--viewer-remove) 15%, transparent);
+}
+
+.file-viewer__diff-row[data-kind="add"] .file-viewer__marker {
+  color: var(--viewer-add);
+}
+
+.file-viewer__diff-row[data-kind="remove"] .file-viewer__marker {
+  color: var(--viewer-remove);
+}
+
+.file-viewer__hunk {
+  padding: 1px 10px;
+  color: var(--viewer-meta);
+  background: color-mix(in srgb, var(--viewer-meta) 10%, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.file-viewer__code :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-meta) {
+  color: var(--viewer-keyword);
+}
+
+.file-viewer__code :is(.hljs-string, .hljs-regexp, .hljs-addition) {
+  color: var(--viewer-string);
+}
+
+.file-viewer__code :is(.hljs-number, .hljs-built_in, .hljs-params) {
+  color: var(--viewer-number);
+}
+
+.file-viewer__code :is(.hljs-title, .hljs-name, .hljs-type, .hljs-tag, .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-symbol) {
+  color: var(--viewer-name);
+}
+
+.file-viewer__code :is(.hljs-comment, .hljs-quote) {
+  color: var(--viewer-comment);
+}
+
+.file-viewer__image {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  min-height: 120px;
+  padding: 14px;
+  background-image: conic-gradient(
+    color-mix(in srgb, var(--text) 4%, transparent) 25%,
+    transparent 0 50%,
+    color-mix(in srgb, var(--text) 4%, transparent) 0 75%,
+    transparent 0
+  );
+  background-size: 20px 20px;
+}
+
+.file-viewer__image img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}

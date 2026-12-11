@@ -9,9 +9,14 @@ export type FileEditSummaryItem = {
   kind: ToolActionKind;
   linesAdded: number;
   linesRemoved: number;
+  editDiffIds: (string | null | undefined)[];
 };
 
 const FILE_CHANGE_KINDS = new Set<ToolActionKind>(["edit", "create", "delete"]);
+
+export function isFileChangeKind(kind: ToolActionKind): boolean {
+  return FILE_CHANGE_KINDS.has(kind);
+}
 
 type AssistantMessage = Extract<ChatMessage, { role: "assistant" }>;
 
@@ -19,7 +24,7 @@ function collectToolsFromAssistant(message: AssistantMessage) {
   const live = message.parts.filter(
     (p): p is AssistantToolPart => p.type === "tool",
   );
-  return [...live, ...(message.archivedTools ?? [])];
+  return [...(message.archivedTools ?? []), ...live];
 }
 
 export function collectFileEditsFromAssistant(
@@ -28,8 +33,7 @@ export function collectFileEditsFromAssistant(
   const byPath = new Map<string, FileEditSummaryItem>();
 
   for (const tool of collectToolsFromAssistant(message)) {
-    if (!FILE_CHANGE_KINDS.has(tool.kind)) continue;
-    if (tool.status !== "done") continue;
+    if (!isFileChangeKind(tool.kind) || tool.status !== "done" || tool.failed) continue;
 
     const prev = byPath.get(tool.path);
     byPath.set(tool.path, {
@@ -37,6 +41,7 @@ export function collectFileEditsFromAssistant(
       kind: tool.kind,
       linesAdded: (prev?.linesAdded ?? 0) + (tool.linesAdded ?? 0),
       linesRemoved: (prev?.linesRemoved ?? 0) + (tool.linesRemoved ?? 0),
+      editDiffIds: [...(prev?.editDiffIds ?? []), tool.editDiffId],
     });
   }
 
@@ -45,7 +50,7 @@ export function collectFileEditsFromAssistant(
 
 function hasRunningFileEditsOnAssistant(message: AssistantMessage): boolean {
   for (const tool of collectToolsFromAssistant(message)) {
-    if (!FILE_CHANGE_KINDS.has(tool.kind)) continue;
+    if (!isFileChangeKind(tool.kind)) continue;
     if (tool.status === "running") return true;
   }
   return false;

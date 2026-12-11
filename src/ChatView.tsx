@@ -1,10 +1,10 @@
 import { AnimatePresence, LayoutGroup, motion } from "motion/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { AssistantMessageToolbar } from "./AssistantMessageToolbar";
 import { assistantMessageHasBody } from "./assistantMessageText";
 import { EditSummaryCard } from "./EditSummaryCard";
-import { resolveEditSummaryAnchor } from "./fileEditSummary";
-import type { ChatAssistantMessage } from "./chatStore";
+import { resolveEditSummaryAnchor, type FileEditSummaryItem } from "./fileEditSummary";
+import type { AssistantToolPart, ChatAssistantMessage } from "./chatStore";
 import { latestFollowUpInThread } from "./followUpOffer";
 
 const COMPOSER_LAYOUT_EASE = [0.22, 1, 0.36, 1] as const;
@@ -17,7 +17,10 @@ import {
   FloorPlanIcon,
   SentIcon,
 } from "@hugeicons/core-free-icons";
-import { canPickWorkspaceFolder } from "./workspaceLocation";
+import {
+  canPickWorkspaceFolder,
+  formatComposerWorkspaceLabel,
+} from "./workspaceLocation";
 import { AssistantMessage } from "./AssistantMessage";
 import type { CommandApprovalDecision } from "./commandApproval";
 import type { PlanOfferDecision } from "./planOffer";
@@ -25,6 +28,9 @@ import type { ChatMessage } from "./chatStore";
 import type { PendingComposerAttachment } from "./chatAttachments";
 import { filesFromClipboardEvent } from "./composerPasteFiles";
 import { ModelSelect, type ModelId } from "./ModelSelect";
+import { ModelIcon } from "./ModelIcon";
+import { modelLabelForPicker } from "./codexModels";
+import { getModel, MODEL_SOURCE_LABELS } from "./models";
 
 type Props = {
   active: boolean;
@@ -45,10 +51,16 @@ type Props = {
     decision: PlanOfferDecision,
   ) => void;
   onArchivePlanOffer?: (messageId: string, partId: string) => void;
+  onReviewFileEdit?: (item: FileEditSummaryItem) => void;
+  onOpenToolFile?: (tool: AssistantToolPart) => void;
+  onOpenWorkspaceFile?: (path: string) => void;
   message: string;
-  modelId: ModelId;
+  modelIds: ModelId[];
+  modelTabs: ModelId[];
+  activeModelTab?: ModelId;
+  onModelTabChange: (id: ModelId) => void;
   onMessageChange: (value: string) => void;
-  onModelChange: (id: ModelId) => void;
+  onModelChange: (ids: ModelId[]) => void;
   onSend: () => void;
   onStopInference?: () => void;
   inferenceRunning?: boolean;
@@ -59,6 +71,7 @@ type Props = {
   onPasteAttachmentFiles?: (files: File[]) => void;
   onRemovePendingAttachment?: (id: string) => void;
   workspacePath: string;
+  workspaceParentCustomized?: boolean;
   onWorkspacePathPick: () => void;
   openTerminalCount?: number;
   onOpenTerminals?: () => void;
@@ -78,8 +91,14 @@ export function ChatView({
   onCommandApproval,
   onPlanOffer,
   onArchivePlanOffer,
+  onReviewFileEdit,
+  onOpenToolFile,
+  onOpenWorkspaceFile,
   message,
-  modelId,
+  modelIds,
+  modelTabs,
+  activeModelTab,
+  onModelTabChange,
   onMessageChange,
   onModelChange,
   onSend,
@@ -92,6 +111,7 @@ export function ChatView({
   onPasteAttachmentFiles,
   onRemovePendingAttachment,
   workspacePath,
+  workspaceParentCustomized = false,
   onWorkspacePathPick,
   openTerminalCount = 0,
   onOpenTerminals,
@@ -113,11 +133,15 @@ export function ChatView({
   );
 
   const scrollRef = useRef<HTMLDivElement>(null);
+  const modelTabGroupId = useId();
   const contentTrackRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const pinnedToBottomRef = useRef(true);
   const prevMessageCountRef = useRef(0);
   const [scrollChromeVisible, setScrollChromeVisible] = useState(false);
+  const workspaceLabel = formatComposerWorkspaceLabel(workspacePath, {
+    hasCustomParent: workspaceParentCustomized,
+  });
 
   const scrollPinThreshold = 96;
   const scrollRafRef = useRef(0);
@@ -146,6 +170,11 @@ export function ChatView({
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
   }, [active]);
+
+  useEffect(() => {
+    pinnedToBottomRef.current = true;
+    scheduleScrollToBottom();
+  }, [activeModelTab]);
 
   useEffect(() => {
     if (!active) return;
@@ -221,7 +250,49 @@ export function ChatView({
     >
       <h1 className="headline chat-headline">What do you want to build today?</h1>
 
-      <div className="chat-conversation">
+      {activeModelTab && (
+        <div className="terminal-tabs chat-model-tabs" role="tablist" aria-label="Chat models">
+          {modelTabs.map((id, index) => {
+            const model = getModel(id);
+            const label = modelLabelForPicker(id);
+            const selected = id === activeModelTab;
+            return (
+              <button
+                key={id}
+                id={`${modelTabGroupId}-tab-${index}`}
+                type="button"
+                className={`terminal-tab${selected ? " terminal-tab--active" : ""}`}
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`${modelTabGroupId}-panel`}
+                tabIndex={selected ? 0 : -1}
+                title={`${label} via ${MODEL_SOURCE_LABELS[model.provider]}`}
+                onClick={() => onModelTabChange(id)}
+                onKeyDown={(event) => {
+                  const count = modelTabs.length;
+                  const next = event.key === "ArrowRight" ? (index + 1) % count
+                    : event.key === "ArrowLeft" ? (index + count - 1) % count
+                    : event.key === "Home" ? 0
+                    : event.key === "End" ? count - 1 : null;
+                  if (next === null) return;
+                  event.preventDefault();
+                  onModelTabChange(modelTabs[next]);
+                  document.getElementById(`${modelTabGroupId}-tab-${next}`)?.focus();
+                }}
+              >
+                <ModelIcon provider={model.provider} brand={model.brand} />
+                <span className="terminal-tab__title">{label}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div
+        className="chat-conversation"
+        id={activeModelTab ? `${modelTabGroupId}-panel` : undefined}
+        role={activeModelTab ? "tabpanel" : undefined}
+        aria-labelledby={activeModelTab ? `${modelTabGroupId}-tab-${modelTabs.indexOf(activeModelTab)}` : undefined}
+      >
         <div
           className={`chat-scroll-chrome${scrollChromeVisible && active ? " chat-scroll-chrome--visible" : ""}`}
           aria-hidden={!scrollChromeVisible || !active}
@@ -236,13 +307,16 @@ export function ChatView({
         aria-label="Conversation"
       >
         <div ref={contentTrackRef} className="chat-messages__track">
-        {messages.map((msg) => (
+        {messages.map((msg, index) => (
           <article
             key={msg.id}
             className={`chat-msg chat-msg--${msg.role}`}
           >
             {msg.role === "assistant" ? (
               <div className="chat-msg__assistant-wrap">
+                {inferenceRunning && index === messages.length - 1 && msg.modelId && !msg.parts.length && (
+                  <p className="chat-model-status" role="status">Working…</p>
+                )}
                 <AssistantMessage
                   message={msg}
                   streamingTextPartId={streamingTextPartId}
@@ -255,6 +329,7 @@ export function ChatView({
                   onCommandApproval={onCommandApproval}
                   onPlanOffer={onPlanOffer}
                   onArchivePlanOffer={onArchivePlanOffer}
+                  onOpenToolFile={onOpenToolFile}
                   onAcceptFollowUp={onSendUserMessage}
                   activeFollowUpPartId={latestFollowUp?.partId ?? null}
                 />
@@ -271,7 +346,7 @@ export function ChatView({
                     <AssistantMessageToolbar
                       message={assistant}
                       canRegenerate={
-                        !inferenceRunning &&
+                        !inferenceRunning && !assistant.delegated &&
                         assistant.parts.some((p) => p.type === "text")
                       }
                       onRegenerate={() => onRegenerateAssistant?.(msg.id)}
@@ -283,7 +358,7 @@ export function ChatView({
                     <EditSummaryCard
                       key={`edit-summary-${msg.id}`}
                       items={editSummaryAnchor.items}
-                      workspacePath={workspacePath}
+                      onReviewFile={onReviewFileEdit}
                     />
                   ) : null}
                 </AnimatePresence>
@@ -298,7 +373,16 @@ export function ChatView({
                         className={`chat-msg-attachments__chip chat-msg-attachments__chip--${a.kind}`}
                         title={a.relativePath}
                       >
-                        {a.name}
+                        {onOpenWorkspaceFile ? (
+                          <button
+                            type="button"
+                            className="chat-msg-attachments__preview"
+                            title={`Preview ${a.name}`}
+                            onClick={() => onOpenWorkspaceFile(a.relativePath)}
+                          >
+                            {a.name}
+                          </button>
+                        ) : a.name}
                         {a.kind === "reference" ? (
                           <span className="chat-msg-attachments__tag">ref</span>
                         ) : null}
@@ -321,29 +405,29 @@ export function ChatView({
       >
         <div className="composer-stack">
           <div className="composer-back" aria-hidden />
-          {!active ? (
-            <button
-              type="button"
-              className={`composer-context${canPickWorkspaceFolder() ? "" : " composer-context--static"}`}
-              title={
-                canPickWorkspaceFolder()
-                  ? workspacePath.trim()
-                    ? `${workspacePath} — click to choose parent folder`
-                    : "Click to choose parent folder"
-                  : workspacePath
-              }
-              disabled={!canPickWorkspaceFolder()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onWorkspacePathPick();
-              }}
+          <button
+            type="button"
+            className={`composer-context${canPickWorkspaceFolder() ? "" : " composer-context--static"}`}
+            title={
+              canPickWorkspaceFolder()
+                ? workspacePath.trim()
+                  ? `${workspacePath} — click to choose parent folder`
+                  : "Click to choose parent folder"
+                : workspacePath
+            }
+            disabled={!canPickWorkspaceFolder()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onWorkspacePathPick();
+            }}
+          >
+            <HugeiconsIcon icon={File01Icon} size={13} strokeWidth={2} />
+            <span
+              className={`composer-context__path${workspaceLabel.isHint ? " composer-context__path--hint" : ""}`}
             >
-              <HugeiconsIcon icon={File01Icon} size={13} strokeWidth={2} />
-              <span className="composer-context__path composer-context__path--hint">
-                Create a folder for me
-              </span>
-            </button>
-          ) : null}
+              {workspaceLabel.text}
+            </span>
+          </button>
           <div className="composer">
           {pendingAttachments.length > 0 ? (
             <ul className="composer-attachments" aria-label="Pending attachments">
@@ -393,7 +477,7 @@ export function ChatView({
             }}
           />
           <div className="composer-toolbar">
-            <ModelSelect modelId={modelId} onModelChange={onModelChange} />
+            <ModelSelect modelIds={modelIds} onModelChange={onModelChange} />
             <button
               type="button"
               className="icon-btn"

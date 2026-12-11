@@ -18,11 +18,13 @@ export function isFavorite(id: ModelId): boolean {
   return getFavoriteIds().includes(id);
 }
 
-export function toggleFavorite(id: ModelId): boolean {
+export function toggleModelFavorite(ids: readonly ModelId[]): ModelId[] {
   const current = getFavoriteIds();
-  const next = current.includes(id)
-    ? current.filter((x) => x !== id)
-    : [...current, id];
+  if (!ids.length) return current;
+  const matches = new Set(ids);
+  const next = current.some((id) => matches.has(id))
+    ? current.filter((id) => !matches.has(id))
+    : [...current, ids[0]];
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  return next.includes(id);
+  return next;
 }

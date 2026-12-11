@@ -6,12 +6,14 @@ import { toolActionLabel } from "./agentToolActions";
 import type { AssistantToolPart } from "./chatStore";
 import { ToolActionCard } from "./ToolActionCard";
 import { ToolActionRow } from "./ToolActionRow";
+import { canPreviewTool } from "./fileViewer";
 
 const PEEK_RUNNING = 2;
 const COLLAPSE_GROUP_AT = 2;
 
 type Props = {
   parts: AssistantToolPart[];
+  onOpenFile?: (tool: AssistantToolPart) => void;
 };
 
 function summarizeGroup(tools: AssistantToolPart[]): string {
@@ -25,7 +27,7 @@ function summarizeGroup(tools: AssistantToolPart[]): string {
   return `${n} actions completed`;
 }
 
-export function ToolActionGroup({ parts }: Props) {
+export function ToolActionGroup({ parts, onOpenFile }: Props) {
   const running = useMemo(
     () => parts.filter((p) => p.status === "running"),
     [parts],
@@ -42,6 +44,7 @@ export function ToolActionGroup({ parts }: Props) {
         status={only.status}
         linesAdded={only.linesAdded}
         linesRemoved={only.linesRemoved}
+        onOpen={onOpenFile && canPreviewTool(only) ? () => onOpenFile(only) : undefined}
       />
     );
   }
@@ -109,6 +112,7 @@ export function ToolActionGroup({ parts }: Props) {
                 compact
                 linesAdded={tool.linesAdded}
                 linesRemoved={tool.linesRemoved}
+                onOpen={onOpenFile && canPreviewTool(tool) ? () => onOpenFile(tool) : undefined}
               />
             </li>
           ))}

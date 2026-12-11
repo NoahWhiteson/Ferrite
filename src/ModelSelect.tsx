@@ -3,20 +3,19 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { ArrowDown01Icon } from "@hugeicons/core-free-icons";
 import { Dropdown } from "./Dropdown";
 import { ModelIcon } from "./ModelIcon";
-import { ModelPickerModal } from "./ModelPickerModal";
+import { ModelPickerModal, mainModelChoices } from "./ModelPickerModal";
 import { getTopUsedModelIds, recordModelUse } from "./modelUsage";
 import {
   getVisibleModels,
   resolveVisibleModelId,
-  visibleModelCount,
 } from "./modelVisibility";
 import { modelLabelForPicker } from "./codexModels";
-import { getModel, type ModelDef, type ModelId } from "./models";
+import { agentModelRoute, getModel, MODEL_SOURCE_LABELS, type ModelDef, type ModelId } from "./models";
 import { useModelVisibility } from "./useModelVisibility";
 
 type Props = {
-  modelId: ModelId;
-  onModelChange: (id: ModelId) => void;
+  modelIds: ModelId[];
+  onModelChange: (ids: ModelId[]) => void;
 };
 
 function filterModels(query: string): ModelDef[] {
@@ -28,19 +27,19 @@ function filterModels(query: string): ModelDef[] {
   );
 }
 
-export function ModelSelect({ modelId, onModelChange }: Props) {
+export function ModelSelect({ modelIds, onModelChange }: Props) {
   const visible = useModelVisibility();
   const [open, setOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [topIds, setTopIds] = useState<ModelId[]>(() => getTopUsedModelIds(3));
   const searchRef = useRef<HTMLInputElement>(null);
-  const selected = getModel(modelId);
+  const selected = getModel(modelIds[0]);
 
   useEffect(() => {
-    const next = resolveVisibleModelId(modelId);
-    if (next !== modelId) onModelChange(next);
-  }, [modelId, onModelChange, visible]);
+    const next = [...new Set(modelIds.map(resolveVisibleModelId))];
+    if (next.length !== modelIds.length || next.some((id, index) => id !== modelIds[index])) onModelChange(next);
+  }, [modelIds, onModelChange, visible]);
 
   const searching = query.trim().length > 0;
   const visibleModels = useMemo(() => {
@@ -49,10 +48,13 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
     return topIds.filter((id) => visible.has(id)).map((id) => getModel(id));
   }, [searching, query, topIds, visible]);
 
-  const pick = (id: ModelId, opts?: { closeModal?: boolean }) => {
+  const pick = (id: ModelId, opts?: { closeModal?: boolean; additive?: boolean }) => {
     recordModelUse(id);
     setTopIds(getTopUsedModelIds(3));
-    onModelChange(id);
+    const next = !opts?.additive ? [id] : modelIds.includes(id)
+      ? modelIds.length > 1 ? modelIds.filter((current) => current !== id) : modelIds
+      : [...modelIds, id];
+    onModelChange(next);
     setOpen(false);
     setQuery("");
     if (opts?.closeModal) setModalOpen(false);
@@ -84,14 +86,23 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
             aria-haspopup="listbox"
             aria-expanded={isOpen}
             aria-controls={menuId}
-            aria-label={`Model: ${modelLabelForPicker(selected.id)}`}
+            aria-label={modelIds.length > 1 ? `Models: ${modelIds.map(modelLabelForPicker).join(", ")}` : `Model: ${modelLabelForPicker(selected.id)}${agentModelRoute(selected.id) ? ` via ${MODEL_SOURCE_LABELS[selected.provider]}` : ""}`}
             onClick={toggle}
           >
-            <ModelIcon provider={selected.provider} />
-            <span className="model-select-label">
-              {modelLabelForPicker(selected.id)}
-            </span>
-            <span className="model-select-points">{selected.points} pts</span>
+            {modelIds.length > 1 ? (
+              <span className="model-select-stack">
+                {modelIds.map((id) => {
+                  const model = getModel(id);
+                  return <ModelIcon key={id} provider={model.provider} brand={model.brand} />;
+                })}
+              </span>
+            ) : (
+              <>
+                <ModelIcon provider={selected.provider} brand={selected.brand} />
+                <span className="model-select-label">{modelLabelForPicker(selected.id)}</span>
+                {!agentModelRoute(selected.id) && <span className="model-select-points">{selected.points} pts</span>}
+              </>
+            )}
             <span
               className={`model-select-chevron${isOpen ? " model-select-chevron--open" : ""}`}
               aria-hidden
@@ -119,10 +130,11 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
           className={`model-select-list${searching ? " model-select-list--scroll" : ""}`}
           role="listbox"
           aria-label="Models"
+          aria-multiselectable="true"
         >
           {visibleModels.length === 0 ? (
             <li className="model-select-empty" role="presentation">
-              No matches
+              {searching ? "No matches" : "Browse all models below"}
             </li>
           ) : (
             visibleModels.map((model, i) => (
@@ -136,17 +148,17 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
                   type="button"
                   role="option"
                   tabIndex={open ? 0 : -1}
-                  aria-selected={model.id === modelId}
-                  className={`model-select-option${model.id === modelId ? " model-select-option--active" : ""}`}
-                  onClick={() => pick(model.id)}
+                  aria-selected={modelIds.includes(model.id)}
+                  className={`model-select-option${modelIds.includes(model.id) ? " model-select-option--active" : ""}`}
+                  onClick={(event) => pick(model.id, { additive: event.shiftKey })}
                 >
                   <span className="model-select-option-leading">
-                    <ModelIcon provider={model.provider} />
+                    <ModelIcon provider={model.provider} brand={model.brand} />
                     <span className="model-select-option-name">
                       {modelLabelForPicker(model.id)}
                     </span>
                   </span>
-                  <span className="model-select-points">{model.points} pts</span>
+                  {!agentModelRoute(model.id) ? <span className="model-select-points">{model.points} pts</span> : null}
                 </button>
               </li>
             ))
@@ -159,16 +171,16 @@ export function ModelSelect({ modelId, onModelChange }: Props) {
             className="dropdown-footer-action model-select-all-models"
             onClick={openAllModels}
           >
-            All models ({visibleModelCount()})
+            All models ({mainModelChoices(getVisibleModels()).length})
           </button>
         ) : null}
       </Dropdown>
 
       <ModelPickerModal
         open={modalOpen}
-        modelId={modelId}
+        modelIds={modelIds}
         onClose={() => setModalOpen(false)}
-        onSelect={(id) => pick(id, { closeModal: true })}
+        onSelect={(id, additive) => pick(id, { closeModal: true, additive })}
       />
     </>
   );

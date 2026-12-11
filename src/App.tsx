@@ -1,5 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -13,11 +15,18 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import {
   ChartColumnIcon,
   ChatIcon,
+  File01Icon,
   Folder01Icon,
   Settings02Icon,
   ShoppingBag01Icon,
 } from "@hugeicons/core-free-icons";
 import { ChatView } from "./ChatView";
+import { Modal } from "./Modal";
+import { modelLabelForPicker } from "./codexModels";
+import {
+  contributorAssignment, isSimpleRequest, leadAssignment, modelHistory, routeModelTeam,
+  savedModelIds, type ModelAssignment,
+} from "./multiModelChat";
 import { ChatBackdrop } from "./ChatBackdrop";
 import { confirmDialog } from "./confirmDialog";
 import { runAssistantTurn } from "./assistantTurn";
@@ -27,7 +36,7 @@ import {
   resolveChatCompletionAuth,
   searchGateApiModel,
 } from "./modelApi";
-import { DEFAULT_MODEL_ID, getModel, isModelId, type ModelId } from "./models";
+import { DEFAULT_MODEL_ID, getModel, type ModelId } from "./models";
 import {
   pendingAttachmentsFromFiles,
   pickComposerAttachments,
@@ -36,6 +45,8 @@ import {
 } from "./chatAttachments";
 import {
   type AssistantPlanPart,
+  type ChatAssistantMessage,
+  type AssistantToolPart,
   type Chat,
   archiveAssistantCommandApproval,
   archiveAssistantPlanOffer,
@@ -79,6 +90,8 @@ import { submitPlanOffer } from "./planOffer";
 import { findActivePlanInMessages } from "./planParts";
 import { PlanPanel } from "./PlanPanel";
 import { RightDockSlot } from "./RightDockSlot";
+import { isFileChangeKind, type FileEditSummaryItem } from "./fileEditSummary";
+import type { FilePreview, FileViewerSelection } from "./fileViewer";
 import { useRightDockWidth } from "./useRightDockWidth";
 import { TerminalPanel } from "./TerminalPanel";
 import { useTerminals } from "./useTerminals";
@@ -87,11 +100,14 @@ import { DebugLogPanel } from "./DebugLogPanel";
 import { debugLog } from "./debugLog";
 import { registerChatAgentBridge } from "./chatAgentBridge";
 import { registerTerminalUiBridge } from "./terminalUiBridge";
+import { prefetchOpenCodeConnection } from "./opencodeConnection";
 import "./App.css";
 
 type SidebarTab = "chat" | "projects" | "shop";
 
+const TEAM_WARNING_KEY = "ade-multi-model-warning-dismissed";
 const CROSSFADE = { duration: 0.22, ease: "easeInOut" as const };
+const FileViewerPanel = lazy(() => import("./FileViewerPanel"));
 
 export default function App() {
   const appearance = useAppearanceSettings();
@@ -100,7 +116,14 @@ export default function App() {
     PendingComposerAttachment[]
   >([]);
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("chat");
-  const [modelId, setModelId] = useState<ModelId>(DEFAULT_MODEL_ID);
+  const [modelIds, setModelIds] = useState<ModelId[]>([DEFAULT_MODEL_ID]);
+  const modelId = modelIds[0];
+  const [selectedModelTab, setSelectedModelTab] = useState<ModelId | null>(null);
+  const [modelStreams, setModelStreams] = useState<Record<string, string>>({});
+  const [warning, setWarning] = useState<{ chatId: string | null; text?: string } | null>(null);
+  const [dismissWarning, setDismissWarning] = useState(false);
+  const acceptedWarning = useRef(false);
+  const warningFocusRef = useRef<HTMLButtonElement>(null);
   const [chats, setChats] = useState<Chat[]>(() => loadChatWorkspace().chats);
   const [projects, setProjects] = useState<Project[]>(
     () => loadChatWorkspace().projects,
@@ -114,12 +137,13 @@ export default function App() {
     null,
   );
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
-  const [streamingTextPartId, setStreamingTextPartId] = useState<string | null>(
+  const [singleStream, setStreamingTextPartId] = useState<string | null>(
     null,
   );
   const [runningChatId, setRunningChatId] = useState<string | null>(null);
   const [inferenceStoppable, setInferenceStoppable] = useState(false);
   const inferenceAbortRef = useRef<AbortController | null>(null);
+  const preparingSend = useRef(false);
   const chatsRef = useRef(chats);
   const activeChatIdRef = useRef(activeChatId);
   chatsRef.current = chats;
@@ -140,6 +164,13 @@ export default function App() {
   const showTerminalDock = !settingsTab && hasTerminals && terminals.panelOpen;
   const [planPanelOpen, setPlanPanelOpen] = useState(true);
   const [planPanelAwaiting, setPlanPanelAwaiting] = useState(false);
+  const [fileViewer, setFileViewer] = useState<{
+    key: number;
+    chatId: string | null;
+    selection: FileViewerSelection;
+  } | null>(null);
+  const fileViewerKey = useRef(0);
+  const filePickerOpen = useRef(false);
   const planPanelPlaceholder = useMemo(
     (): AssistantPlanPart => ({
       type: "plan",
@@ -155,15 +186,27 @@ export default function App() {
     () => chats.find((c) => c.id === activeChatId) ?? null,
     [chats, activeChatId],
   );
-  const activePlan = useMemo(
-    () => findActivePlanInMessages(activeChat?.messages ?? []),
-    [activeChat?.messages],
-  );
+  const modelTabs = useMemo(() => {
+    if (!activeChat) return [];
+    const previous = activeChat.messages.flatMap((entry) =>
+      entry.role === "assistant" && entry.modelId ? [entry.modelId] : [],
+    );
+    return previous.length || modelIds.length > 1 ? [...new Set([...modelIds, ...previous])] : [];
+  }, [activeChat, modelIds]);
+  const activeModelTab = selectedModelTab && modelTabs.includes(selectedModelTab)
+    ? selectedModelTab : modelTabs[0];
+  const visibleMessages = useMemo(() => (activeChat?.messages ?? []).filter((entry) =>
+    entry.role === "user" || !entry.modelId || entry.modelId === activeModelTab,
+  ), [activeChat?.messages, activeModelTab]);
+  const streamingTextPartId = activeModelTab ? modelStreams[activeModelTab] || singleStream : singleStream;
+  const activePlan = useMemo(() => findActivePlanInMessages(visibleMessages), [visibleMessages]);
   const showPlanDock =
     !settingsTab &&
     planPanelOpen &&
     (!!activePlan || planPanelAwaiting);
-  const showRightDock = showPlanDock || showTerminalDock;
+  const showFileDock = !!fileViewer && !settingsTab && sidebarTab !== "shop" &&
+    (fileViewer.selection.kind === "picked" || fileViewer.chatId === activeChatId);
+  const showRightDock = showFileDock || showPlanDock || showTerminalDock;
   const rightDockChromeReserve =
     52 + (showSecondarySidebar ? 280 : 0) + 8;
   const {
@@ -180,8 +223,69 @@ export default function App() {
     setSettingsTab(null);
   };
 
+  const showFile = useCallback((selection: FileViewerSelection) => {
+    setFileViewer({ key: ++fileViewerKey.current, chatId: activeChatId, selection });
+  }, [activeChatId]);
+
+  const reviewFileEdit = (item: FileEditSummaryItem) => {
+    showFile({
+      kind: "change",
+      path: item.path,
+      editDiffIds: item.editDiffIds,
+      deleted: item.kind === "delete",
+      created: item.kind === "create",
+    });
+  };
+
+  const openToolFile = (tool: AssistantToolPart) => {
+    if (isFileChangeKind(tool.kind)) {
+      showFile({
+        kind: "change",
+        path: tool.path,
+        editDiffIds: [tool.editDiffId],
+        deleted: tool.kind === "delete",
+        created: tool.kind === "create",
+      });
+    } else {
+      showFile({ kind: "source", path: tool.path });
+    }
+  };
+
+  const pickFile = useCallback(async () => {
+    if (!isTauriApp() || filePickerOpen.current) return;
+    filePickerOpen.current = true;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const file = await invoke<FilePreview | null>("pick_file_preview");
+      if (!file) return;
+      setSettingsTab(null);
+      setSidebarTab((tab) => tab === "shop" ? "chat" : tab);
+      showFile({ kind: "picked", file });
+    } catch (error) {
+      window.alert(`Could not open file: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      filePickerOpen.current = false;
+    }
+  }, [showFile]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (
+        isTauriApp() && (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey && !event.altKey && event.key.toLowerCase() === "o"
+      ) {
+        event.preventDefault();
+        void pickFile();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pickFile]);
+
   const startNewChat = () => {
+    inferenceAbortRef.current?.abort();
     setActiveChatId(null);
+    setSelectedModelTab(null);
     setMessage("");
   };
 
@@ -245,17 +349,23 @@ export default function App() {
   const latestFollowUp = useMemo(
     () =>
       latestFollowUpInThread(
-        activeChat?.messages ?? [],
+        visibleMessages,
         streamingTextPartId,
       ),
-    [activeChat?.messages, streamingTextPartId],
+    [visibleMessages, streamingTextPartId],
   );
 
   const [workspacePath, setWorkspacePath] = useState("");
+  useEffect(() => { prefetchOpenCodeConnection(workspacePath); }, [workspacePath]);
   const [sessionWorkspacePath, setSessionWorkspacePath] = useState<
     string | null
   >(null);
+  const sessionWorkspacePathRef = useRef(sessionWorkspacePath);
+  sessionWorkspacePathRef.current = sessionWorkspacePath;
   const [sessionProjectId, setSessionProjectId] = useState<string | null>(null);
+  const workspaceParentCustomized = Boolean(
+    sessionWorkspacePath?.trim() || sessionProjectId || activeChat?.projectId,
+  );
   const [expandedProjectIds, setExpandedProjectIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -292,7 +402,7 @@ export default function App() {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         const root = await invoke<string>("ensure_default_workspace");
-        if (!cancelled) {
+        if (!cancelled && !sessionWorkspacePathRef.current?.trim()) {
           setWorkspacePath(root);
           await syncWorkspaceRoot(root);
         }
@@ -382,21 +492,51 @@ export default function App() {
     const picked = await pickWorkspaceDirectory();
     if (!picked) return;
     const projectId = await findProjectIdForPath(picked, projects);
-    setWorkspacePath(picked);
+    const projectPath = projectId
+      ? projects.find((p) => p.id === projectId)?.path?.trim()
+      : undefined;
+
     if (activeChatId) {
+      let toolRoot = projectPath || picked;
+      if (!projectId) {
+        try {
+          const parent = await ensureParentWorkspacePath({
+            sessionWorkspacePath: picked,
+            sessionProjectId: null,
+            projects,
+          });
+          toolRoot = await ensureChatWorkspaceDirectory(parent, activeChatId);
+        } catch {
+          toolRoot = picked;
+        }
+      }
+      setWorkspacePath(toolRoot);
       patchChat(activeChatId, {
         projectId,
-        workspacePath: projectId ? null : picked,
+        workspacePath: projectId ? null : toolRoot,
         archived: false,
       });
-    } else if (projectId) {
+      if (projectId) {
+        setSessionProjectId(projectId);
+        setSessionWorkspacePath(null);
+      } else {
+        setSessionProjectId(null);
+        setSessionWorkspacePath(picked);
+      }
+      await syncWorkspaceRoot(toolRoot);
+      return;
+    }
+
+    const displayPath = projectPath || picked;
+    setWorkspacePath(displayPath);
+    if (projectId) {
       setSessionProjectId(projectId);
       setSessionWorkspacePath(null);
     } else {
       setSessionProjectId(null);
       setSessionWorkspacePath(picked);
     }
-    await syncWorkspaceRoot(picked);
+    await syncWorkspaceRoot(displayPath);
   }, [activeChatId, patchChat, projects]);
 
   const deleteChat = useCallback(
@@ -522,12 +662,12 @@ export default function App() {
       archived={Boolean(chat.archived)}
       inProject={Boolean(chat.projectId)}
       onSelect={() => {
-        setActiveChatId(chat.id);
-        const nextModel =
-          chat.modelId && isModelId(chat.modelId)
-            ? chat.modelId
-            : DEFAULT_MODEL_ID;
-        setModelId(nextModel);
+        if (chat.id !== activeChatId) {
+          inferenceAbortRef.current?.abort();
+          setSelectedModelTab(null);
+          setActiveChatId(chat.id);
+          setModelIds(savedModelIds(chat));
+        }
         if (settingsTab) closeSettings();
       }}
       onRename={() => renameChat(chat.id)}
@@ -569,11 +709,9 @@ export default function App() {
   );
 
   const handleModelChange = useCallback(
-    (id: ModelId) => {
-      setModelId(id);
-      if (activeChatId) {
-        patchChat(activeChatId, { modelId: id });
-      }
+    (ids: ModelId[]) => {
+      setModelIds(ids);
+      if (activeChatId) patchChat(activeChatId, { modelId: ids[0], modelIds: ids });
     },
     [activeChatId, patchChat],
   );
@@ -610,45 +748,67 @@ export default function App() {
 
   const stopInference = useCallback(() => {
     inferenceAbortRef.current?.abort();
-    inferenceAbortRef.current = null;
     setStreamingTextPartId(null);
+    setModelStreams({});
     setInferenceStoppable(false);
-    setRunningChatId(null);
   }, []);
 
-  const sendMessage = async (overrideText?: string) => {
-    if (
-      inferenceStoppable &&
-      runningChatId &&
-      runningChatId === activeChatId
-    ) {
+  const updateModelStream = useCallback((id: ModelId, partId: string | null) => {
+    setModelStreams((current) => ({ ...current, [id]: partId ?? "" }));
+  }, []);
+
+  const closeWarning = useCallback(() => setWarning(null), []);
+
+  const sendMessage = async (overrideText?: string, confirmed = false) => {
+    if (runningChatId === activeChatId && runningChatId) {
       stopInference();
       return;
     }
+    if (preparingSend.current || inferenceAbortRef.current) return;
 
     const text = (overrideText ?? message).trim();
     if (!text && pendingAttachments.length === 0) return;
-
-    const pendingSnapshot = [...pendingAttachments];
-    let attachments: Awaited<ReturnType<typeof stagePendingAttachments>> | undefined;
-    if (pendingSnapshot.length > 0) {
-      try {
-        attachments = await stagePendingAttachments(pendingSnapshot);
-        setPendingAttachments([]);
-      } catch (err) {
-        const errText = err instanceof Error ? err.message : String(err);
-        window.alert(`Could not stage attachments: ${errText}`);
-        return;
-      }
+    const multi = modelIds.length > 1;
+    if (multi && !confirmed && !acceptedWarning.current && localStorage.getItem(TEAM_WARNING_KEY) !== "1") {
+      setDismissWarning(false);
+      setWarning({ chatId: activeChatId, text: overrideText });
+      return;
     }
 
-    const usageText =
-      text || pendingSnapshot.map((p) => p.name).join(", ") || "attachments";
-    recordChatUsage(modelId, usageText);
-    inferenceAbortRef.current?.abort();
-    inferenceAbortRef.current = new AbortController();
+    preparingSend.current = true;
+    const chatId = activeChatId ?? newChatId();
+    const isNewChat = !activeChatId;
+    let chatWorkspacePath = activeChat?.workspacePath?.trim() || workspacePath;
+    const pendingSnapshot = [...pendingAttachments];
+    let attachments: Awaited<ReturnType<typeof stagePendingAttachments>> | undefined;
+    try {
+      if (isNewChat) {
+        const parent = await ensureParentWorkspacePath({
+          sessionWorkspacePath,
+          sessionProjectId,
+          projects,
+        });
+        chatWorkspacePath = await ensureChatWorkspaceDirectory(parent, chatId);
+      }
+      if (pendingSnapshot.length) attachments = await stagePendingAttachments(pendingSnapshot);
+      if (activeChatIdRef.current !== activeChatId) return;
+      if (isNewChat) {
+        await syncWorkspaceRoot(chatWorkspacePath);
+        if (activeChatIdRef.current !== activeChatId) return;
+        setWorkspacePath(chatWorkspacePath);
+      }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      window.alert(`Could not prepare the chat: ${detail}`);
+      return;
+    } finally {
+      preparingSend.current = false;
+    }
+
+    const controller = new AbortController();
+    inferenceAbortRef.current = controller;
+    setModelStreams({});
     setStreamingTextPartId(null);
-    setInferenceStoppable(false);
 
     const userMsg = {
       id: newMessageId(),
@@ -656,109 +816,120 @@ export default function App() {
       content: text || "(see attachments)",
       attachments,
     };
-    const assistantId = newMessageId();
-    const assistantMsg = {
-      id: assistantId,
-      role: "assistant" as const,
-      parts: [],
-      archivedTools: [],
-    };
-
-    const threadMsgs = [userMsg, assistantMsg];
-    const chatId = activeChatId ?? newChatId();
-    const isNewChat = !activeChatId;
-
-    let chatWorkspacePath: string | null =
-      activeChat?.workspacePath?.trim() ?? null;
-    if (isNewChat) {
-      try {
-        const parent = await ensureParentWorkspacePath({
-          sessionWorkspacePath,
-          sessionProjectId,
-          projects,
-        });
-        chatWorkspacePath = await ensureChatWorkspaceDirectory(parent, chatId);
-        await syncWorkspaceRoot(chatWorkspacePath);
-        setWorkspacePath(chatWorkspacePath);
-      } catch (err) {
-        const errText = err instanceof Error ? err.message : String(err);
-        window.alert(`Could not create chat workspace folder: ${errText}`);
-        return;
-      }
-    }
+    const usageText = text || pendingSnapshot.map((attachment) => attachment.name).join(", ") || "attachments";
+    const simple = multi && !attachments?.length && isSimpleRequest(text);
+    const { ready, lead } = multi ? routeModelTeam(modelIds, simple) : { ready: modelIds, lead: modelId };
+    const tagged = multi || modelTabs.length > 0;
+    const contributors = modelIds.filter((id) => id !== lead);
+    const placeholders = modelIds.map((id): ChatAssistantMessage => {
+      const delegated = simple && !!lead && ready.includes(id) && id !== lead;
+      const parts = delegated ? [{
+        type: "text" as const,
+        id: newMessageId(),
+        content: `${modelLabelForPicker(lead)} can handle this on its own.`,
+      }] : [];
+      return {
+        id: newMessageId(), role: "assistant", parts, ...(tagged ? { modelId: id } : {}), delegated,
+        contributorIndex: multi && !simple && ready.includes(id) && id !== lead
+          ? contributors.indexOf(id) : undefined,
+      };
+    });
+    const threadMsgs = [userMsg, ...placeholders];
 
     if (isNewChat) {
-      setChats((prev) => [
-        {
-          id: chatId,
-          title: chatTitleFromText(usageText),
-          messages: threadMsgs,
-          createdAt: Date.now(),
-          projectId: sessionProjectId,
-          workspacePath: chatWorkspacePath,
-          modelId,
-        },
-        ...prev,
-      ]);
+      setChats((prev) => [{
+        id: chatId, title: chatTitleFromText(usageText), messages: threadMsgs,
+        createdAt: Date.now(), projectId: sessionProjectId,
+        workspacePath: chatWorkspacePath, modelId, modelIds,
+      }, ...prev]);
       setActiveChatId(chatId);
     } else {
-      setChats((prev) =>
-        prev.map((c) =>
-          c.id === activeChatId
-            ? {
-                ...c,
-                messages: [...c.messages, userMsg, assistantMsg],
-                modelId,
-              }
-            : c,
-        ),
-      );
+      setChats((prev) => prev.map((chat) => chat.id === chatId
+        ? { ...chat, messages: [...chat.messages, ...threadMsgs], modelId, modelIds }
+        : chat));
     }
 
-    const priorMessages = activeChat?.messages ?? [];
-    const apiThread = [...priorMessages, userMsg];
-
-    const model = getModel(modelId);
-    try {
-      assertModelReady(modelId);
-    } catch (err) {
-      const errText = err instanceof Error ? err.message : String(err);
-      setChats((prev) =>
-        prev.map((c) =>
-          c.id === chatId
-            ? {
-                ...c,
-                messages: appendAssistantPart(c.messages, assistantId, {
-                  type: "text",
-                  id: newMessageId(),
-                  content: `${errText}\n\nOpen Settings → Models and add your ${model.provider} API key (DeepSeek: platform.deepseek.com).`,
-                }),
-              }
-            : c,
-        ),
-      );
-      setMessage("");
-      return;
-    }
-
+    if (tagged && lead) setSelectedModelTab(lead);
+    setMessage("");
+    const stagedIds = new Set(pendingSnapshot.map((attachment) => attachment.id));
+    setPendingAttachments((current) => current.filter((attachment) => !stagedIds.has(attachment.id)));
     setRunningChatId(chatId);
-    void runAssistantTurn({
-      chatId,
-      assistantId,
-      modelId,
-      getMessages: () => apiThread,
-      setChats,
-      setStreamingTextPartId,
-      signal: inferenceAbortRef.current.signal,
-      onInferenceActive: () => setInferenceStoppable(true),
-      onPlanPanelOpen: () => setPlanPanelOpen(true),
-    }).finally(() => {
+    setInferenceStoppable(multi);
+
+    const appendStatus = (assistantId: string, content: string) => {
+      setChats((prev) => prev.map((chat) => chat.id === chatId ? {
+        ...chat, messages: appendAssistantPart(chat.messages, assistantId, {
+          type: "text", id: newMessageId(), content,
+        }),
+      } : chat));
+    };
+
+    const run = async (index: number, assignment?: ModelAssignment) => {
+      const id = modelIds[index];
+      const assistant = placeholders[index];
+      if (controller.signal.aborted || assistant.delegated) return "";
+      try {
+        assertModelReady(id);
+        recordChatUsage(id, usageText);
+        let result = "";
+        await runAssistantTurn({
+          chatId, assistantId: assistant.id, modelId: id, workspacePath: chatWorkspacePath,
+          getMessages: () => [...modelHistory(activeChat?.messages ?? [], id), userMsg],
+          setChats,
+          setStreamingTextPartId: (partId) => {
+            if (controller.signal.aborted || inferenceAbortRef.current !== controller) return;
+            if (tagged) updateModelStream(id, partId);
+            else setStreamingTextPartId(partId);
+          },
+          signal: controller.signal,
+          assignment,
+          onResult: (reply) => { result = reply; },
+          onInferenceActive: () => {
+            if (!controller.signal.aborted) setInferenceStoppable(true);
+          },
+          onPlanPanelOpen: () => setPlanPanelOpen(true),
+        });
+        return result;
+      } catch (err) {
+        if (!controller.signal.aborted) appendStatus(assistant.id, err instanceof Error ? err.message : String(err));
+        return "";
+      }
+    };
+
+    const runTeam = async () => {
+      if (!multi) {
+        await run(0);
+        return;
+      }
+      const results = await Promise.all(contributors.map(async (id) => {
+        const index = modelIds.indexOf(id);
+        const { contributorIndex } = placeholders[index];
+        const result = await run(index, contributorIndex === undefined ? undefined : contributorAssignment(contributorIndex));
+        return result ? `${modelLabelForPicker(id)}:\n${result.slice(0, 3500)}` : "";
+      }));
+      if (lead) await run(modelIds.indexOf(lead), simple ? { skipSearchGate: true } : leadAssignment(results.filter(Boolean)));
+    };
+
+    void runTeam().finally(() => {
+      if (controller.signal.aborted) {
+        const ids = new Set(placeholders.map((entry) => entry.id));
+        setChats((prev) => prev.map((chat) => chat.id !== chatId ? chat : {
+          ...chat,
+          messages: chat.messages.map((entry) => entry.role === "assistant" && ids.has(entry.id) &&
+            !entry.parts.some((part) => part.type === "text")
+            ? { ...entry, parts: [...entry.parts, { type: "text", id: newMessageId(), content: "Stopped." }] }
+            : entry),
+        }));
+      }
+      if (inferenceAbortRef.current !== controller) return;
+      inferenceAbortRef.current = null;
       setInferenceStoppable(false);
-      setRunningChatId((current) => (current === chatId ? null : current));
+      setRunningChatId(null);
     });
 
+    const model = getModel(modelId);
     if (
-      isNewChat &&
+      isNewChat && !multi &&
       (model.provider === "deepseek" || model.provider === "openai")
     ) {
       void resolveChatCompletionAuth(modelId)
@@ -779,7 +950,6 @@ export default function App() {
         });
     }
 
-    setMessage("");
   };
 
   const handleBuildPlan = useCallback(() => {
@@ -813,94 +983,72 @@ export default function App() {
 
   const regenerateAssistantMessage = useCallback(
     (assistantMessageId: string) => {
-      if (!activeChatId || runningChatId === activeChatId) return;
-      const chat = chats.find((c) => c.id === activeChatId);
+      if (!activeChatId || inferenceAbortRef.current || preparingSend.current) return;
+      const chat = chats.find((entry) => entry.id === activeChatId);
       if (!chat) return;
+      const index = chat.messages.findIndex((entry) => entry.id === assistantMessageId);
+      const previous = chat.messages[index];
+      if (previous?.role !== "assistant" || previous.delegated) return;
+      const id = previous.modelId ?? savedModelIds(chat)[0];
+      const thread = modelHistory(chat.messages.slice(0, index), id);
+      const user = [...thread].reverse().find((entry) => entry.role === "user");
+      if (!user) return;
 
-      const cutIndex = chat.messages.findIndex((m) => m.id === assistantMessageId);
-      if (cutIndex < 0) return;
-
-      let userIdx = -1;
-      for (let i = cutIndex - 1; i >= 0; i--) {
-        if (chat.messages[i].role === "user") {
-          userIdx = i;
-          break;
-        }
-      }
-      if (userIdx < 0) return;
-
-      const trimmed = chat.messages.slice(0, cutIndex);
-      const apiThread = trimmed;
-      const assistantId = newMessageId();
-      const modelForChat =
-        chat.modelId && isModelId(chat.modelId) ? chat.modelId : modelId;
-
-      inferenceAbortRef.current?.abort();
-      inferenceAbortRef.current = new AbortController();
+      const controller = new AbortController();
+      inferenceAbortRef.current = controller;
       setStreamingTextPartId(null);
+      setModelStreams({});
       setInferenceStoppable(false);
-
-      setChats((prev) =>
-        prev.map((c) =>
-          c.id === activeChatId
-            ? {
-                ...c,
-                messages: [
-                  ...trimmed,
-                  {
-                    id: assistantId,
-                    role: "assistant" as const,
-                    parts: [],
-                    archivedTools: [],
-                  },
-                ],
-                modelId: modelForChat,
-              }
-            : c,
-        ),
-      );
-
-      try {
-        assertModelReady(modelForChat);
-      } catch (err) {
-        const errText = err instanceof Error ? err.message : String(err);
-        setChats((prev) =>
-          prev.map((c) =>
-            c.id === activeChatId
-              ? {
-                  ...c,
-                  messages: appendAssistantPart(c.messages, assistantId, {
-                    type: "text",
-                    id: newMessageId(),
-                    content: errText,
-                  }),
-                }
-              : c,
-          ),
-        );
-        return;
-      }
-
-      setModelId(modelForChat);
       setRunningChatId(activeChatId);
-      void runAssistantTurn({
-        chatId: activeChatId,
-        assistantId,
-        modelId: modelForChat,
-        getMessages: () => apiThread,
-        setChats,
-        setStreamingTextPartId,
-        signal: inferenceAbortRef.current.signal,
-        onInferenceActive: () => setInferenceStoppable(true),
-        onPlanPanelOpen: () => setPlanPanelOpen(true),
-      }).finally(() => {
+
+      const assistantId = newMessageId();
+      const replacement: ChatAssistantMessage = { ...previous, id: assistantId, parts: [], archivedTools: [] };
+      setChats((prev) => prev.map((entry) => entry.id !== activeChatId ? entry : {
+        ...entry,
+        messages: previous.modelId || modelTabs.length
+          ? entry.messages.map((message) => message.id === assistantMessageId ? replacement : message)
+          : [...entry.messages.slice(0, index), replacement],
+      }));
+
+      const writeError = (err: unknown) => {
+        const detail = err instanceof Error ? err.message : String(err);
+        setChats((prev) => prev.map((entry) => entry.id !== activeChatId ? entry : {
+          ...entry,
+          messages: appendAssistantPart(entry.messages, assistantId, {
+            type: "text", id: newMessageId(), content: detail,
+          }),
+        }));
+      };
+      const run = async () => {
+        assertModelReady(id);
+        recordChatUsage(id, user.content);
+        await runAssistantTurn({
+          chatId: activeChatId, assistantId, modelId: id,
+          workspacePath: chat.workspacePath || workspacePath,
+          getMessages: () => thread,
+          setChats,
+          setStreamingTextPartId: (partId) => {
+            if (controller.signal.aborted) return;
+            if (activeModelTab) updateModelStream(activeModelTab, partId);
+            else setStreamingTextPartId(partId);
+          },
+          signal: controller.signal,
+          assignment: previous.contributorIndex === undefined
+            ? undefined : contributorAssignment(previous.contributorIndex),
+          onInferenceActive: () => {
+            if (!controller.signal.aborted) setInferenceStoppable(true);
+          },
+          onPlanPanelOpen: () => setPlanPanelOpen(true),
+        });
+      };
+      void run().catch(writeError).finally(() => {
+        if (inferenceAbortRef.current !== controller) return;
+        inferenceAbortRef.current = null;
         setInferenceStoppable(false);
-        setRunningChatId((current) =>
-          current === activeChatId ? null : current,
-        );
+        setRunningChatId(null);
       });
     },
-    [activeChatId, chats, modelId, runningChatId],
+    [activeChatId, activeModelTab, chats, modelTabs.length, updateModelStream, workspacePath],
   );
 
   useFollowUpTabKey({
@@ -956,6 +1104,17 @@ export default function App() {
             >
               <HugeiconsIcon icon={Folder01Icon} size={20} strokeWidth={2} />
             </button>
+            {isTauriApp() ? (
+              <button
+                type="button"
+                className={`sidebar-rail__btn${showFileDock ? " sidebar-rail__btn--active" : ""}`}
+                aria-label="Open File"
+                title={navigator.platform.includes("Mac") ? "Open File (⌘O)" : "Open File (Ctrl+O)"}
+                onClick={() => void pickFile()}
+              >
+                <HugeiconsIcon icon={File01Icon} size={20} strokeWidth={2} />
+              </button>
+            ) : null}
             <button
               type="button"
               className={`sidebar-rail__btn${sidebarTab === "shop" && !settingsTab ? " sidebar-rail__btn--active" : ""}`}
@@ -1039,6 +1198,7 @@ export default function App() {
             >
               <SettingsView
                 tab={settingsTab}
+                workspacePath={workspacePath}
                 onTabChange={setSettingsTab}
                 onClose={closeSettings}
               />
@@ -1070,10 +1230,18 @@ export default function App() {
                 <div className="chat-surface hero--layered">
                   <ChatView
                     active={chatActive}
-                    messages={activeChat?.messages ?? []}
+                    messages={visibleMessages}
+                    modelTabs={modelTabs}
+                    activeModelTab={activeModelTab}
+                    onModelTabChange={setSelectedModelTab}
                     streamingTextPartId={streamingTextPartId}
-                    onAssistantTextPartComplete={() => {
-                      setStreamingTextPartId(null);
+                    onAssistantTextPartComplete={(_messageId, partId) => {
+                      if (activeModelTab) {
+                        setModelStreams((current) => current[activeModelTab] === partId
+                          ? { ...current, [activeModelTab]: "" } : current);
+                      } else {
+                        setStreamingTextPartId((current) => current === partId ? null : current);
+                      }
                     }}
                     onArchiveTool={handleArchiveTool}
                     onRemoveTool={handleRemoveTool}
@@ -1081,8 +1249,11 @@ export default function App() {
                     onCommandApproval={handleCommandApproval}
                     onPlanOffer={handlePlanOffer}
                     onArchivePlanOffer={handleArchivePlanOffer}
+                    onReviewFileEdit={isTauriApp() ? reviewFileEdit : undefined}
+                    onOpenToolFile={isTauriApp() ? openToolFile : undefined}
+                    onOpenWorkspaceFile={isTauriApp() ? (path) => showFile({ kind: "source", path }) : undefined}
                     message={message}
-                    modelId={modelId}
+                    modelIds={modelIds}
                     onMessageChange={setMessage}
                     onModelChange={handleModelChange}
                     inferenceRunning={
@@ -1113,6 +1284,7 @@ export default function App() {
                       )
                     }
                     workspacePath={workspacePath}
+                    workspaceParentCustomized={workspaceParentCustomized}
                     onWorkspacePathPick={() => void handleWorkspacePathPick()}
                     openTerminalCount={
                       settingsTab || showPlanDock ? 0 : terminals.runningCount
@@ -1120,10 +1292,13 @@ export default function App() {
                     onOpenTerminals={terminals.openPanel}
                     hasPlan={
                       !settingsTab &&
-                      !showPlanDock &&
+                      (!showPlanDock || showFileDock) &&
                       (!!activePlan || planPanelAwaiting)
                     }
-                    onOpenPlan={() => setPlanPanelOpen(true)}
+                    onOpenPlan={() => {
+                      setFileViewer(null);
+                      setPlanPanelOpen(true);
+                    }}
                     chatTitle={activeChat?.title ?? "New chat"}
                   />
                 </div>
@@ -1133,7 +1308,15 @@ export default function App() {
         </AnimatePresence>
         {showRightDock ? (
           <RightDockSlot onResizePointerDown={onResizePointerDown}>
-            {showPlanDock ? (
+            {showFileDock && fileViewer ? (
+              <Suspense fallback={null}>
+                <FileViewerPanel
+                  key={fileViewer.key}
+                  selection={fileViewer.selection}
+                  onClose={() => setFileViewer(null)}
+                />
+              </Suspense>
+            ) : showPlanDock ? (
               <PlanPanel
                 open={showPlanDock}
                 plan={
@@ -1159,6 +1342,39 @@ export default function App() {
           </RightDockSlot>
         ) : null}
       </main>
+
+      <Modal
+        open={warning !== null}
+        onClose={closeWarning}
+        title="Use multiple models?"
+        initialFocusRef={warningFocusRef}
+        width={400}
+      >
+        <div className="multi-model-warning">
+          <p>Running several models on one request can consume tokens much faster.</p>
+          <label>
+            <input
+              type="checkbox"
+              checked={dismissWarning}
+              onChange={(event) => setDismissWarning(event.target.checked)}
+            />
+            Don’t show me this again
+          </label>
+          <div className="multi-model-warning__actions">
+            <button ref={warningFocusRef} type="button" className="settings-btn settings-btn--muted" onClick={closeWarning}>Cancel</button>
+            <button type="button" className="settings-btn settings-btn--accent" onClick={() => {
+              if (!warning || warning.chatId !== activeChatId) {
+                closeWarning();
+                return;
+              }
+              acceptedWarning.current = true;
+              if (dismissWarning) localStorage.setItem(TEAM_WARNING_KEY, "1");
+              closeWarning();
+              void sendMessage(warning.text, true);
+            }}>Continue</button>
+          </div>
+        </div>
+      </Modal>
 
       <ProjectCreateModal
         open={projectModalOpen}

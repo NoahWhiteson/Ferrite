@@ -2,7 +2,7 @@ import { AnimatePresence, LayoutGroup, motion } from "motion/react";
 import { ActionTimelineDropdown } from "./ActionTimelineDropdown";
 import { AssistantStream } from "./AssistantStream";
 import { segmentAssistantParts } from "./assistantPartSegments";
-import type { ChatAssistantMessage } from "./chatStore";
+import type { AssistantToolPart, ChatAssistantMessage } from "./chatStore";
 import { CommandApprovalCard } from "./CommandApprovalCard";
 import { FollowUpOfferTab } from "./FollowUpOfferTab";
 import { PlanOfferCard } from "./PlanOfferCard";
@@ -43,6 +43,7 @@ type Props = {
     decision: PlanOfferDecision,
   ) => void;
   onArchivePlanOffer?: (messageId: string, partId: string) => void;
+  onOpenToolFile?: (tool: AssistantToolPart) => void;
 };
 
 export function AssistantMessage({
@@ -57,6 +58,7 @@ export function AssistantMessage({
   activeFollowUpPartId = null,
   onPlanOffer,
   onArchivePlanOffer,
+  onOpenToolFile,
 }: Props) {
   const parts = message.parts ?? [];
   const archivedTools = message.archivedTools ?? [];
@@ -96,7 +98,7 @@ export function AssistantMessage({
               }}
               style={{ overflow: "hidden", width: "100%" }}
             >
-              <ActionTimelineDropdown tools={archivedTools} />
+              <ActionTimelineDropdown tools={archivedTools} onOpenFile={onOpenToolFile} />
             </motion.div>
           ) : null}
         </AnimatePresence>
@@ -178,7 +180,7 @@ export function AssistantMessage({
                   }}
                   style={{ overflow: "hidden", width: "100%" }}
                 >
-                  <ToolActionGroup parts={segment.parts} />
+                  <ToolActionGroup parts={segment.parts} onOpenFile={onOpenToolFile} />
                 </motion.div>
               );
             }

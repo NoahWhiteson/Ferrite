@@ -9,6 +9,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useState } from "react";
 import { assistantMessagePlainText } from "./assistantMessageText";
 import type { ChatAssistantMessage } from "./chatStore";
+import { JevLogo } from "./JevLogo";
 import { isTauriApp } from "./projectPaths";
 
 type Props = {
@@ -59,9 +60,21 @@ export function AssistantMessageToolbar({
   }, [commitBusy, message]);
 
   const hasText = assistantMessagePlainText(message).length > 0;
+  const jevUsed =
+    message.jevUsed === true ||
+    message.parts.some((p) => p.type === "tool" && p.kind === "jev");
 
   return (
     <div className="assistant-msg-toolbar" role="toolbar" aria-label="Message actions">
+      {jevUsed ? (
+        <span
+          className="assistant-msg-toolbar__jev"
+          data-tip="Jev was used"
+          aria-label="Jev was used"
+        >
+          <JevLogo size={15} />
+        </span>
+      ) : null}
       <button
         type="button"
         className="assistant-msg-toolbar__btn"

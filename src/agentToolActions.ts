@@ -41,6 +41,7 @@ export const TOOL_ACTION_KINDS = [
   "workspace_info",
   "web_fetch",
   "web_search",
+  "asset_search",
   "chat_list",
   "chat_read",
   "chat_rename",
@@ -50,6 +51,7 @@ export const TOOL_ACTION_KINDS = [
   "skill_list",
   "skill_use",
   "plan",
+  "jev",
 ] as const;
 /** skill_use is invoked via per-skill tool names from the catalog (e.g. design_skill). */
 
@@ -108,6 +110,11 @@ export const BASIC_AGENT_TOOLS: AgentToolDefinition[] = [
     kind: "move",
     name: "move_file",
     description: "Move or rename a file/folder to a new relative path (creates parent dirs).",
+  },
+  {
+    kind: "asset_search",
+    name: "search_assets",
+    description: "Search Ferrite’s curated image library for website heroes, backgrounds, and visuals. Returns ranked URLs, dimensions, descriptions, and tags.",
   },
   {
     kind: "web_fetch",
@@ -239,6 +246,7 @@ const META: Record<
   move: { verb: "Move", icon: FolderFileStorageIcon },
   web_fetch: { verb: "Fetch", icon: GlobeIcon },
   web_search: { verb: "Web search", icon: Search01Icon },
+  asset_search: { verb: "Search assets", icon: FileSearchIcon },
   terminal_create: { verb: "Terminal", icon: ComputerTerminal01Icon },
   terminal_exec: { verb: "Run", icon: PlayIcon },
   terminal_read: { verb: "Read terminal", icon: ComputerTerminal01Icon },
@@ -259,6 +267,7 @@ const META: Record<
   skill_list: { verb: "Skills", icon: Folder01Icon },
   skill_use: { verb: "Use skill", icon: FileViewIcon },
   plan: { verb: "Plan", icon: FloorPlanIcon },
+  jev: { verb: "Jev", icon: FileSearchIcon },
 };
 
 export function toolActionLabel(kind: ToolActionKind, path: string): string {
@@ -271,6 +280,7 @@ export function toolActionLabel(kind: ToolActionKind, path: string): string {
   if (kind === "web_search") {
     return `Web search — ${path}`;
   }
+  if (kind === "asset_search") return `Search assets — ${path}`;
   if (kind === "web_fetch") {
     return `Fetch ${path}`;
   }
@@ -312,6 +322,9 @@ export function toolActionLabel(kind: ToolActionKind, path: string): string {
   }
   if (kind === "plan") {
     return path || "Writing plan";
+  }
+  if (kind === "jev") {
+    return path ? `Jev — ${path}` : "Jev context";
   }
   return `${META[kind].verb} ${path}`;
 }

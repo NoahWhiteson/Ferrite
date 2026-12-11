@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ferrite Asset Library</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/gallery.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <a class="brand" href="/" aria-label="Ferrite Asset Library home"><span aria-hidden="true">✦</span> FERRITE</a>
+      <h1>Asset Library</h1>
+      <p>Find an image for your next website.</p>
+    </header>
+    <form role="search" class="search">
+      <label for="query" class="sr-only">Search images</label>
+      <input id="query" name="q" type="search" maxlength="160" placeholder="Search sky, gradients, or a mood">
+      <label for="orientation" class="sr-only">Image orientation</label>
+      <select id="orientation" name="orientation">
+        <option value="">All orientations</option>
+        <option value="landscape">Landscape</option>
+        <option value="portrait">Portrait</option>
+        <option value="square">Square</option>
+      </select>
+      <button type="submit">Search</button>
+    </form>
+    <div id="status" role="status" class="status"></div>
+    <section id="results" aria-label="Matching images" class="grid"></section>
+    <button type="button" id="more" class="more" hidden>Load more</button>
+  </main>
+  <template id="asset">
+    <article class="asset">
+      <a class="preview" target="_blank" rel="noopener noreferrer"><img loading="lazy" decoding="async" alt=""></a>
+      <div class="asset-body">
+        <div class="asset-title"><h2></h2><span class="dimensions"></span></div>
+        <p class="description"></p>
+        <ul class="tags" aria-label="Tags"></ul>
+      </div>
+    </article>
+  </template>
+</body>
+</html>

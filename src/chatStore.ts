@@ -19,6 +19,8 @@ export type AssistantToolPart = {
   completedAt?: number;
   linesAdded?: number;
   linesRemoved?: number;
+  editDiffId?: string | null;
+  failed?: boolean;
   /** Omit from Actions timeline (e.g. approval card already archived). */
   hideFromTimeline?: boolean;
 };
@@ -34,7 +36,7 @@ export type ChatCleanupPreviewItem = {
   title: string;
 };
 
-export type CommandApprovalKind = "terminal" | "chat";
+export type CommandApprovalKind = "terminal" | "chat" | "agent" | "cursor";
 
 export type AssistantCommandApprovalPart = {
   type: "command_approval";
@@ -108,6 +110,11 @@ export type ChatAssistantMessage = {
   role: "assistant";
   parts: AssistantPart[];
   archivedTools?: AssistantToolPart[];
+  modelId?: ModelId;
+  delegated?: boolean;
+  contributorIndex?: number;
+  /** TypeSafe Jev auto-inject or jev_context ran for this reply. */
+  jevUsed?: boolean;
 };
 
 export type ChatMessage = ChatUserMessage | ChatAssistantMessage;
@@ -123,6 +130,7 @@ export type Chat = {
   workspacePath?: string | null;
   /** Composer / inference model for this thread. */
   modelId?: ModelId;
+  modelIds?: ModelId[];
 };
 
 export function appendAssistantPart(
@@ -175,7 +183,7 @@ export function markAssistantToolDone(
   messages: ChatMessage[],
   assistantId: string,
   partId: string,
-  lineStats?: { linesAdded?: number; linesRemoved?: number },
+  details?: Pick<AssistantToolPart, "linesAdded" | "linesRemoved" | "editDiffId" | "failed">,
 ): ChatMessage[] {
   return messages.map((m) => {
     if (m.role !== "assistant" || m.id !== assistantId) return m;
@@ -187,12 +195,7 @@ export function markAssistantToolDone(
               ...p,
               status: "done",
               completedAt: Date.now(),
-              ...(lineStats?.linesAdded !== undefined
-                ? { linesAdded: lineStats.linesAdded }
-                : {}),
-              ...(lineStats?.linesRemoved !== undefined
-                ? { linesRemoved: lineStats.linesRemoved }
-                : {}),
+              ...details,
             }
           : p,
       ),
@@ -418,6 +421,16 @@ export function archiveAssistantTool(
       parts: m.parts.filter((p) => p.id !== partId),
       archivedTools: [...(m.archivedTools ?? []), tool],
     };
+  });
+}
+
+export function markAssistantJevUsed(
+  messages: ChatMessage[],
+  assistantId: string,
+): ChatMessage[] {
+  return messages.map((m) => {
+    if (m.role !== "assistant" || m.id !== assistantId || m.jevUsed) return m;
+    return { ...m, jevUsed: true };
   });
 }
 

@@ -49,7 +49,7 @@ export async function streamChatCompletions(params: {
     body: JSON.stringify({
       model: params.model,
       messages: params.messages,
-      tools: params.tools,
+      ...(params.tools.length ? { tools: params.tools } : {}),
       stream: true,
       max_tokens: params.maxTokens ?? 1400,
     }),

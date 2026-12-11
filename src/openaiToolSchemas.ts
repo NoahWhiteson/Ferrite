@@ -1,4 +1,5 @@
 import { BASIC_AGENT_TOOLS } from "./agentToolActions";
+import { isJevActive } from "./settingsExperimental";
 import { SKILL_CATALOG } from "./skillCatalog";
 import { loadInstalledSkills } from "./skillStore";
 
@@ -159,6 +160,16 @@ const PARAMS: Record<string, Record<string, unknown>> = {
       },
     },
     required: ["command", "reason", "destructive", "requires_approval"],
+    additionalProperties: false,
+  },
+  search_assets: {
+    type: "object",
+    properties: {
+      query: { type: "string", description: "Short visual query, e.g. blue sky background.", maxLength: 160 },
+      orientation: { type: "string", enum: ["landscape", "portrait", "square"] },
+      limit: { type: "integer", minimum: 1, maximum: 24 },
+    },
+    required: ["query"],
     additionalProperties: false,
   },
   web_fetch: {
@@ -378,6 +389,18 @@ const PARAMS: Record<string, Record<string, unknown>> = {
     required: ["query"],
     additionalProperties: false,
   },
+  jev_context: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description:
+          "Short focus for TypeSafe Jev file selection (feature, paths, symbols). Different from the user's message when you pivot mid-turn.",
+      },
+    },
+    required: ["query"],
+    additionalProperties: false,
+  },
 };
 
 function installedSkillTools(): OpenAiTool[] {
@@ -386,7 +409,7 @@ function installedSkillTools(): OpenAiTool[] {
     type: "function" as const,
     function: {
       name: skill.toolName,
-      description: `Load and follow the installed "${skill.name}" skill from Shop (${skill.uploadedBy}). ${skill.description}`,
+      description: `Load and follow the "${skill.name}" skill. ${skill.description}`,
       parameters: {
         type: "object",
         properties: {},
@@ -466,6 +489,19 @@ export function openAiToolsForAde(): OpenAiTool[] {
         },
       },
     },
+    ...(isJevActive()
+      ? [
+          {
+            type: "function" as const,
+            function: {
+              name: "jev_context",
+              description:
+                "TypeSafe Jev: fetch token-optimized workspace file snippets for a focus query. Use when automatic per-message Jev context is not enough or your sub-task needs different files. Read-only; prefer existing injected Jev context first.",
+              parameters: PARAMS.jev_context,
+            },
+          },
+        ]
+      : []),
     {
       type: "function",
       function: {

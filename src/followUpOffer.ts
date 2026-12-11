@@ -65,8 +65,7 @@ function extractOfferFromBlock(block: string): { body: string; offer: string | n
 
   const sentence = trailingQuestionSentence(trimmed);
   if (sentence && isFollowUpOffer(sentence)) {
-    let body = trimmed.slice(0, trimmed.length - sentence.length).trimEnd();
-    body = body.replace(/[.!]\s*$/, "").trimEnd();
+    const body = trimmed.slice(0, trimmed.length - sentence.length).trimEnd();
     return { body, offer: sentence };
   }
 

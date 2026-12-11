@@ -8,6 +8,7 @@ type Props = {
   status: ToolActionStatus;
   linesAdded?: number;
   linesRemoved?: number;
+  onOpen?: () => void;
 };
 
 export { toolActionLabel } from "./agentToolActions";
@@ -18,6 +19,7 @@ export function ToolActionCard({
   status,
   linesAdded,
   linesRemoved,
+  onOpen,
 }: Props) {
   return (
     <motion.div
@@ -33,6 +35,7 @@ export function ToolActionCard({
         status={status}
         linesAdded={linesAdded}
         linesRemoved={linesRemoved}
+        onOpen={onOpen}
       />
     </motion.div>
   );

@@ -10,6 +10,7 @@ type Props = {
   compact?: boolean;
   linesAdded?: number;
   linesRemoved?: number;
+  onOpen?: () => void;
 };
 
 export function ToolActionRow({
@@ -19,15 +20,14 @@ export function ToolActionRow({
   compact,
   linesAdded,
   linesRemoved,
+  onOpen,
 }: Props) {
   const busy = status === "running";
   const label = toolActionLabel(kind, path);
 
-  return (
-    <div
-      className={`tool-action-row${compact ? " tool-action-row--compact" : ""}`}
-      aria-busy={busy}
-    >
+  const className = `tool-action-row${compact ? " tool-action-row--compact" : ""}`;
+  const content = (
+    <>
       <span className="tool-action-row__lead">
         <HugeiconsIcon
           icon={toolActionIcon(kind)}
@@ -55,6 +55,13 @@ export function ToolActionRow({
           </svg>
         )}
       </span>
-    </div>
+    </>
+  );
+  return onOpen ? (
+    <button type="button" className={`${className} tool-action-row--openable`} onClick={onOpen}>
+      {content}
+    </button>
+  ) : (
+    <div className={className} aria-busy={busy}>{content}</div>
   );
 }

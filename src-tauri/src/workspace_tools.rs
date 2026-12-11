@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 use similar::TextDiff;
@@ -40,44 +40,42 @@ pub fn workspace_root_path() -> Result<String, String> {
     Ok(workspace_root()?.to_string_lossy().into_owned())
 }
 
-fn resolve_under_workspace(rel: &str) -> Result<PathBuf, String> {
-    let root = workspace_root()?;
-    let trimmed = rel.trim().trim_start_matches('/');
-    if trimmed.contains("..") {
-        return Err("path may not contain ..".into());
-    }
-    let joined = root.join(trimmed);
-    let root_canon = root.canonicalize().unwrap_or(root);
-    let target = if joined.exists() || joined.parent().is_some() {
-        if joined.exists() {
-            joined.canonicalize().map_err(|e| e.to_string())?
-        } else {
-            joined
-        }
-    } else {
-        joined
-    };
+pub(crate) fn resolve_under_workspace(rel: &str) -> Result<PathBuf, String> {
+    resolve_under_root(&workspace_root()?, rel)
+}
 
-    if target.exists() {
-        let canon = target.canonicalize().map_err(|e| e.to_string())?;
-        if !canon.starts_with(&root_canon) {
-            return Err("path outside workspace".into());
-        }
-        return Ok(canon);
+pub(crate) fn resolve_under_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let relative = Path::new(rel.trim().trim_start_matches('/'));
+    if relative
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err("path must be relative to the workspace".into());
     }
 
-    let parent = target
-        .parent()
-        .ok_or_else(|| "invalid path".to_string())?;
-    let parent_canon = if parent.exists() {
-        parent.canonicalize().map_err(|e| e.to_string())?
-    } else {
-        parent.to_path_buf()
-    };
-    if !parent_canon.starts_with(&root_canon) {
-        return Err("path outside workspace".into());
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
+    let target = root.join(relative);
+    for ancestor in target.ancestors() {
+        match fs::symlink_metadata(ancestor) {
+            Ok(_) => {
+                let resolved = ancestor.canonicalize().map_err(|error| error.to_string())?;
+                if !resolved.starts_with(&root) {
+                    return Err("path outside workspace".into());
+                }
+                let suffix = target
+                    .strip_prefix(ancestor)
+                    .map_err(|error| error.to_string())?;
+                return Ok(if suffix.as_os_str().is_empty() {
+                    resolved
+                } else {
+                    resolved.join(suffix)
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
     }
-    Ok(target)
+    Err("invalid workspace path".into())
 }
 
 #[tauri::command]
@@ -92,10 +90,14 @@ pub fn workspace_read_file(path: String) -> Result<String, String> {
 #[tauri::command]
 pub fn workspace_write_file(path: String, content: String) -> Result<(), String> {
     let p = resolve_under_workspace(&path)?;
+    write_workspace_file(&p, &content)
+}
+
+pub(crate) fn write_workspace_file(p: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = p.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    fs::write(&p, content).map_err(|e| e.to_string())
+    fs::write(p, content).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -519,7 +521,7 @@ pub fn stage_workspace_attachment_bytes(
     })
 }
 
-fn attachment_mime(ext: Option<&str>) -> &'static str {
+pub(crate) fn attachment_mime(ext: Option<&str>) -> &'static str {
     match ext.map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",

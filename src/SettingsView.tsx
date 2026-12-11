@@ -9,6 +9,7 @@ import {
   ShieldUserIcon,
   SlidersHorizontalIcon,
   UserCircleIcon,
+  Rocket01Icon,
   Wrench01Icon,
 } from "@hugeicons/core-free-icons";
 import { SettingsAccountPanel } from "./SettingsAccountPanel";
@@ -18,6 +19,7 @@ import { SettingsModelsPanel } from "./SettingsModelsPanel";
 import { SettingsPlaceholderPanel } from "./SettingsPlaceholderPanel";
 import { SettingsSecurityPanel } from "./SettingsSecurityPanel";
 import { SettingsServicesPanel } from "./SettingsServicesPanel";
+import { SettingsExperimentalPanel } from "./SettingsExperimentalPanel";
 import { UsagePanel } from "./UsagePanel";
 
 export type SettingsTabId =
@@ -28,7 +30,8 @@ export type SettingsTabId =
   | "usage"
   | "security"
   | "appearance"
-  | "services";
+  | "services"
+  | "experimental";
 
 type NavItem = {
   id: SettingsTabId;
@@ -74,6 +77,10 @@ const NAV_GROUPS: NavGroup[] = [
       { id: "security", label: "Security", icon: LockIcon },
     ],
   },
+  {
+    label: "Labs",
+    items: [{ id: "experimental", label: "Experimental", icon: Rocket01Icon }],
+  },
 ];
 
 const PAGE_META: Partial<
@@ -89,7 +96,7 @@ const PAGE_META: Partial<
   },
   models: {
     title: "Models & providers",
-    subtitle: "ChatGPT / Claude connections, API keys, and picker visibility.",
+    subtitle: "Provider connections, API keys, and model visibility.",
   },
   services: {
     title: "Services & tools",
@@ -111,15 +118,20 @@ const PAGE_META: Partial<
     title: "Security",
     subtitle: "Sessions and sign-in.",
   },
+  experimental: {
+    title: "Experimental",
+    subtitle: "Preview features — may change without notice.",
+  },
 };
 
 type Props = {
   tab: SettingsTabId;
+  workspacePath: string;
   onTabChange: (tab: SettingsTabId) => void;
   onClose: () => void;
 };
 
-export function SettingsView({ tab, onTabChange, onClose }: Props) {
+export function SettingsView({ tab, workspacePath, onTabChange, onClose }: Props) {
   const meta = PAGE_META[tab];
 
   useEffect(() => {
@@ -183,7 +195,7 @@ export function SettingsView({ tab, onTabChange, onClose }: Props) {
           ) : tab === "account" ? (
             <SettingsAccountPanel />
           ) : tab === "models" ? (
-            <SettingsModelsPanel />
+            <SettingsModelsPanel workspacePath={workspacePath} />
           ) : tab === "services" ? (
             <SettingsServicesPanel />
           ) : tab === "appearance" ? (
@@ -197,6 +209,8 @@ export function SettingsView({ tab, onTabChange, onClose }: Props) {
             />
           ) : tab === "security" ? (
             <SettingsSecurityPanel />
+          ) : tab === "experimental" ? (
+            <SettingsExperimentalPanel />
           ) : null}
         </div>
       </div>

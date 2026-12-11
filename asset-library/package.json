@@ -1,0 +1,11 @@
+{
+  "name": "ferrite-asset-library",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node server.mjs",
+    "sync": "node sync-drive.mjs",
+    "test": "node --test"
+  }
+}

@@ -1,4 +1,4 @@
-import { getModel, type ModelId } from "./models";
+import { getModel, type ModelId, type ModelSource } from "./models";
 import type { ProviderId } from "./modelProviders";
 
 const STORAGE_KEY = "ade-usage-ledger";
@@ -7,7 +7,7 @@ const RETAIN_MS = 90 * 24 * 60 * 60 * 1000;
 
 export type UsageEvent = {
   ts: number;
-  provider: ProviderId;
+  provider: ModelSource;
   modelId: ModelId;
   inputTokens: number;
   outputTokens: number;
@@ -116,7 +116,7 @@ export function recordUsageOutput(modelId: ModelId, outputText: string) {
 export type ModelUsageRow = {
   modelId: ModelId;
   label: string;
-  provider: ProviderId;
+  provider: ModelSource;
   totals: UsageTotals;
   estimatedUsd: number;
 };

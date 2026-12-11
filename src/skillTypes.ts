@@ -15,6 +15,7 @@ export type SkillCatalogItem = {
   highlights?: string[];
   author?: string;
   instructions?: string;
+  builtIn?: boolean;
 };
 
 export type InstalledSkill = SkillCatalogItem & {
